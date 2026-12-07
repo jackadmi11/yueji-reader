@@ -379,6 +379,16 @@ namespace ReaderApp
             catch { }
         }
 
+        private double _jsViewW;
+        // JS 的 CSS 像素 → XAML 逻辑像素。viewport 声明生效时两者 1:1；
+        // 若内核仍按虚拟视口缩放（diag 会报出来），按实测比例换算兜底。
+        private double JsToXamlScale()
+        {
+            if (_jsViewW > 0 && _web != null && _web.ActualWidth > 0)
+                return _web.ActualWidth / _jsViewW;
+            return 1;
+        }
+
         private void TryShowMenu(Windows.Foundation.Point pos)
         {
             if ((DateTime.Now - _lastMenuAt).TotalMilliseconds < 600) return;
@@ -419,6 +429,13 @@ namespace ReaderApp
                 if (double.TryParse(v.Substring(3), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out f))
                     _scrollFrac = f;
             }
+            else if (v.StartsWith("diag:"))
+            {
+                // 记录页面自报的视口宽：JS 坐标→XAML 坐标的换算兜底
+                var m = Regex.Match(v, @"w=(\d+)");
+                double w;
+                if (m.Success && double.TryParse(m.Groups[1].Value, out w) && w > 0) _jsViewW = w;
+            }
             else if (v.StartsWith("tap:"))
             {
                 var parts = v.Split(':');
@@ -426,7 +443,7 @@ namespace ReaderApp
                 if (parts.Length >= 3
                     && double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out x)
                     && double.TryParse(parts[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out y))
-                    HandleZoneTap(x, y);
+                    HandleZoneTap(x * JsToXamlScale(), y * JsToXamlScale());
             }
             else if (v.StartsWith("swipe:"))
             {
@@ -445,7 +462,7 @@ namespace ReaderApp
                 if (parts.Length >= 3
                     && double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out x)
                     && double.TryParse(parts[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out y))
-                    TryShowMenu(Root.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(x, y)));
+                    TryShowMenu(new Windows.Foundation.Point(x * JsToXamlScale(), y * JsToXamlScale()));
             }
             else if (v.StartsWith("jserr:"))
             {
@@ -500,7 +517,17 @@ namespace ReaderApp
             menu.Items.Add(prev);
             menu.Items.Add(next);
             menu.Items.Add(barsItem);
-            menu.ShowAt(_web, pos);
+            // 钳制到 WebView 可视范围内：任何来源的坐标都不允许越界
+            double w = _web.ActualWidth > 0 ? _web.ActualWidth : 320;
+            double h = _web.ActualHeight > 0 ? _web.ActualHeight : 480;
+            double x = double.IsNaN(pos.X) ? w / 2 : Math.Max(4, Math.Min(w - 4, pos.X));
+            double y = double.IsNaN(pos.Y) ? h / 2 : Math.Max(4, Math.Min(h - 4, pos.Y));
+            try { menu.ShowAt(_web, new Windows.Foundation.Point(x, y)); }
+            catch (Exception ex)
+            {
+                Services.Trace.Log("menu anchor EXCEPTION " + ex.Message);
+                try { menu.ShowAt(_web); } catch { }
+            }
         }
 
         private async Task AddNoteAsync()
@@ -657,7 +684,13 @@ namespace ReaderApp
                 "document.addEventListener('contextmenu',function(e){e.preventDefault();" +
                 "__nt('menu:'+e.clientX+':'+e.clientY);});" +
                 "</script>";
-            string style = css + script;
+            // 关键：15254 的 WebView 默认按 1024px 虚拟视口排版再整体缩放，
+            // 导致 JS 坐标（CSS 像素）与 XAML 坐标（逻辑像素）差一个缩放比——
+            // 菜单越界崩溃、点按分区错位的共同根因。声明 device-width 让两者 1:1。
+            string viewport = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no\">";
+            // 先移除书源自带的 viewport（可能覆盖我们的声明），再统一注入
+            html = Regex.Replace(html, "<meta[^>]+name\\s*=\\s*[\"']?viewport[\"']?[^>]*>", "", RegexOptions.IgnoreCase);
+            string style = viewport + css + script;
             html = Regex.Replace(html, "<head(\\s[^>]*)?>", m => m.Value + style, RegexOptions.IgnoreCase);
             if (html.IndexOf("<head", StringComparison.OrdinalIgnoreCase) < 0)
             {
