@@ -317,7 +317,12 @@ namespace ReaderApp
 
         private async void Web_ScriptNotify(object sender, NotifyEventArgs e)
         {
-            var v = e.Value ?? "";
+            try { await HandleNotifyAsync(e.Value ?? ""); }
+            catch (Exception ex) { Services.Trace.Log("notify EXCEPTION msg=" + (e.Value ?? "") + " " + ex); }
+        }
+
+        private async Task HandleNotifyAsync(string v)
+        {
             if (v.StartsWith("pg:"))
             {
                 var parts = v.Split(':');
@@ -361,7 +366,7 @@ namespace ReaderApp
                 if (parts.Length >= 3
                     && double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out x)
                     && double.TryParse(parts[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out y))
-                    ShowTextMenu(new Windows.Foundation.Point(x, y));
+                    ShowTextMenu(Root.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(x, y)));
             }
             else if (v == "hov:1")
             {
@@ -541,27 +546,26 @@ namespace ReaderApp
                 "window.external.notify('sc:'+(h>0?window.pageYOffset/h:0));" +
                 "if(h>0&&window.pageYOffset>=h-4)window.external.notify('edge:1');});" +
                 "setTimeout(__init,300);" +
-                // ── 统一输入层：触控+键鼠全部在此上报，C# 只处理消息 ──
-                "var __tx=0,__ty=0,__tt=0,__lp=null,__mv=false,__mf=false;" +
+                // ── 统一输入层：Pointer 事件（15254 起支持）统一触控+鼠标，C# 只处理消息 ──
+                "var __tx=0,__ty=0,__lp=null,__mv=false,__mf=false,__pd=false;" +
                 "function __nt(m){try{window.external.notify(m);}catch(e){}}" +
-                "document.addEventListener('touchstart',function(e){var t=e.touches[0];" +
-                "__tx=t.clientX;__ty=t.clientY;__tt=Date.now();__mv=false;__mf=false;__nt('act:1');" +
-                "__lp=setTimeout(function(){__lp=null;__mf=true;__nt('menu:'+__tx+':'+__ty);},600);});" +
-                "document.addEventListener('touchmove',function(e){var t=e.touches[0];" +
-                "if(Math.abs(t.clientX-__tx)>10||Math.abs(t.clientY-__ty)>10){__mv=true;" +
+                "document.addEventListener('pointerdown',function(e){__pd=true;" +
+                "__tx=e.clientX;__ty=e.clientY;__mv=false;__mf=false;__nt('act:1');" +
+                "if(e.pointerType!=='mouse'){" +
+                "__lp=setTimeout(function(){__lp=null;__mf=true;__nt('menu:'+__tx+':'+__ty);},600);}});" +
+                "document.addEventListener('pointermove',function(e){" +
+                "if(e.pointerType==='mouse'&&(e.clientY<12||e.clientY>window.innerHeight-12))__nt('hov:1');" +
+                "if(!__pd)return;" +
+                "if(Math.abs(e.clientX-__tx)>10||Math.abs(e.clientY-__ty)>10){__mv=true;" +
                 "if(__lp){clearTimeout(__lp);__lp=null;}}});" +
-                "document.addEventListener('touchend',function(e){if(__lp){clearTimeout(__lp);__lp=null;}" +
-                "__tt=Date.now();if(__mf)return;" +
-                "var t=e.changedTouches[0];var dx=t.clientX-__tx,dy=t.clientY-__ty;" +
-                "if(!__mv){__nt('tap:'+t.clientX+':'+t.clientY);}" +
-                "else if(!__scroll&&Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.5){__nt('swipe:'+(dx<0?1:-1));}});" +
-                "document.addEventListener('click',function(e){if(__tt&&Date.now()-__tt<800)return;" +
-                "__nt('tap:'+e.clientX+':'+e.clientY);});" +
+                "document.addEventListener('pointerup',function(e){if(!__pd)return;__pd=false;" +
+                "if(__lp){clearTimeout(__lp);__lp=null;}if(__mf)return;" +
+                "var dx=e.clientX-__tx,dy=e.clientY-__ty;" +
+                "if(!__mv){__nt('tap:'+e.clientX+':'+e.clientY);}" +
+                "else if(e.pointerType!=='mouse'&&!__scroll&&Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.5){__nt('swipe:'+(dx<0?1:-1));}});" +
+                "document.addEventListener('pointercancel',function(){__pd=false;if(__lp){clearTimeout(__lp);__lp=null;}});" +
                 "document.addEventListener('contextmenu',function(e){e.preventDefault();" +
                 "__nt('menu:'+e.clientX+':'+e.clientY);});" +
-                "document.addEventListener('mousemove',function(e){" +
-                "if(e.clientY<12||e.clientY>window.innerHeight-12)__nt('hov:1');});" +
-                "document.addEventListener('mousedown',function(){__nt('act:1');});" +
                 "</script>";
             string style = css + script;
             html = Regex.Replace(html, "<head(\\s[^>]*)?>", m => m.Value + style, RegexOptions.IgnoreCase);

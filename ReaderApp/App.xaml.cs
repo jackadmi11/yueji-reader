@@ -20,6 +20,7 @@ namespace ReaderApp
         {
             e.Handled = true;
             string detail = e.Exception == null ? "unknown" : e.Exception.ToString();
+            Services.Trace.Log("UNHANDLED " + detail);
             try
             {
                 var file = await Windows.Storage.ApplicationData.Current.LocalFolder.CreateFileAsync(
@@ -30,8 +31,8 @@ namespace ReaderApp
             try
             {
                 string msg = detail;
-                if (msg.Length > 1200) msg = msg.Substring(0, 1200);
-                await new Windows.UI.Popups.MessageDialog(msg, "阅己 Reader 出错").ShowAsync();
+                if (msg.Length > 2500) msg = msg.Substring(0, 2500);
+                await new Windows.UI.Popups.MessageDialog(msg, "阅己 Reader 出错（请截图或导出日志）").ShowAsync();
             }
             catch { }
         }
