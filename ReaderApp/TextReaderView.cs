@@ -140,10 +140,49 @@ namespace ReaderApp
             Canvas.SetZIndex(top, 10); // 悬浮条必须盖在阅读区之上
             root.Children.Add(top);
 
-            // WebView 是独立窗口层，XAML 指针/点按事件收不到输入；
-            // 全部输入由页面内脚本统一上报（ScriptNotify），见 ShowChapterAsync 注入的脚本
+            // 双通道输入：触控走 XAML 事件（15254 真机验证可用），鼠标走页面脚本（桌面验证可用）；
+            // C# 侧按时间戳去重，防止两层同时上报造成双触发
             _web = new WebView();
             _web.ScriptNotify += Web_ScriptNotify;
+            _web.Tapped += (s, e) =>
+            {
+                if (e.PointerDeviceType == Windows.Devices.Input.PointerDeviceType.Mouse) return;
+                var p = e.GetPosition(_web);
+                HandleZoneTap(p.X, p.Y);
+            };
+            _web.RightTapped += (s, e) => { e.Handled = true; TryShowMenu(e.GetPosition(_web)); };
+            _web.Holding += (s, e) =>
+            {
+                if (e.HoldingState != Windows.UI.Input.HoldingState.Started) return;
+                e.Handled = true;
+                TryShowMenu(e.GetPosition(_web));
+            };
+            _web.PointerPressed += (s, e) =>
+            {
+                if (e.Pointer.PointerDeviceType == Windows.Devices.Input.PointerDeviceType.Mouse) return;
+                _touchDown = true;
+                _touchStart = e.GetCurrentPoint(_web).Position;
+                _touchTime = DateTime.Now;
+            };
+            _web.PointerReleased += async (s, e) =>
+            {
+                if (!_touchDown) return;
+                _touchDown = false;
+                if (e.Pointer.PointerDeviceType == Windows.Devices.Input.PointerDeviceType.Mouse) return;
+                if (_scrollMode) return;
+                var settings = await SettingsService.LoadAsync();
+                if (!settings.SwipeEnabled) return;
+                var p = e.GetCurrentPoint(_web).Position;
+                double dx = p.X - _touchStart.X, dy = p.Y - _touchStart.Y;
+                double ms = (DateTime.Now - _touchTime).TotalMilliseconds;
+                if (ms < 800 && Math.Abs(dx) > 60 && Math.Abs(dx) > Math.Abs(dy) * 1.5)
+                {
+                    int dir = dx < 0 ? 1 : -1;
+                    if (_rtl) dir = -dir;
+                    await TurnPageAsync(dir);
+                }
+            };
+            _web.PointerCanceled += (s, e) => { _touchDown = false; };
             root.Children.Add(_web);
 
             _tocList = new ListView
@@ -291,10 +330,16 @@ namespace ReaderApp
         private Button _layoutBtn;
         private double _restoreFrac = -1;   // 调字号/换主题/切模式后按进度回原位
         private double _scrollFrac;          // 滚动模式当前进度
+        private bool _touchDown;
+        private Windows.Foundation.Point _touchStart;
+        private DateTime _touchTime;
+        private DateTime _lastTapAt, _lastMenuAt;
 
-        // 页面脚本统一上报的输入：tap(点按分区) / swipe(横向滑动) / menu(右键或长按) / hov(悬停边缘)
+        // 双通道去重：XAML 触控与页面脚本可能同时上报同一动作
         private void HandleZoneTap(double x, double y)
         {
+            if ((DateTime.Now - _lastTapAt).TotalMilliseconds < 400) return;
+            _lastTapAt = DateTime.Now;
             double w = _web.ActualWidth, h = _web.ActualHeight;
             if (w <= 0) return;
             if (_scrollMode)
@@ -313,6 +358,14 @@ namespace ReaderApp
         {
             try { await _web.InvokeScriptAsync("eval", new[] { "__go(" + dir + ")" }); }
             catch { }
+        }
+
+        private void TryShowMenu(Windows.Foundation.Point pos)
+        {
+            if ((DateTime.Now - _lastMenuAt).TotalMilliseconds < 600) return;
+            _lastMenuAt = DateTime.Now;
+            try { ShowTextMenu(pos); }
+            catch (Exception ex) { Services.Trace.Log("menu EXCEPTION " + ex); }
         }
 
         private async void Web_ScriptNotify(object sender, NotifyEventArgs e)
@@ -366,7 +419,15 @@ namespace ReaderApp
                 if (parts.Length >= 3
                     && double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out x)
                     && double.TryParse(parts[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out y))
-                    ShowTextMenu(Root.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(x, y)));
+                    TryShowMenu(Root.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(x, y)));
+            }
+            else if (v.StartsWith("jserr:"))
+            {
+                Services.Trace.Log("JS ERROR " + v.Substring(6));
+            }
+            else if (v.StartsWith("jsok:"))
+            {
+                Services.Trace.Log("JS INIT " + v.Substring(5));
             }
             else if (v == "hov:1")
             {
@@ -546,9 +607,11 @@ namespace ReaderApp
                 "window.external.notify('sc:'+(h>0?window.pageYOffset/h:0));" +
                 "if(h>0&&window.pageYOffset>=h-4)window.external.notify('edge:1');});" +
                 "setTimeout(__init,300);" +
-                // ── 统一输入层：Pointer 事件（15254 起支持）统一触控+鼠标，C# 只处理消息 ──
+                // ── 脚本输入层（鼠标为主；触控另有 XAML 通道，C# 去重） ──
                 "var __tx=0,__ty=0,__lp=null,__mv=false,__mf=false,__pd=false;" +
                 "function __nt(m){try{window.external.notify(m);}catch(e){}}" +
+                "window.onerror=function(m,s,l){__nt('jserr:'+m+'@'+l);return false;};" +
+                "__nt('jsok:1');" +
                 "document.addEventListener('pointerdown',function(e){__pd=true;" +
                 "__tx=e.clientX;__ty=e.clientY;__mv=false;__mf=false;__nt('act:1');" +
                 "if(e.pointerType!=='mouse'){" +
@@ -560,9 +623,7 @@ namespace ReaderApp
                 "if(__lp){clearTimeout(__lp);__lp=null;}}});" +
                 "document.addEventListener('pointerup',function(e){if(!__pd)return;__pd=false;" +
                 "if(__lp){clearTimeout(__lp);__lp=null;}if(__mf)return;" +
-                "var dx=e.clientX-__tx,dy=e.clientY-__ty;" +
-                "if(!__mv){__nt('tap:'+e.clientX+':'+e.clientY);}" +
-                "else if(e.pointerType!=='mouse'&&!__scroll&&Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.5){__nt('swipe:'+(dx<0?1:-1));}});" +
+                "if(e.pointerType==='mouse'&&!__mv){__nt('tap:'+e.clientX+':'+e.clientY);}});" +
                 "document.addEventListener('pointercancel',function(){__pd=false;if(__lp){clearTimeout(__lp);__lp=null;}});" +
                 "document.addEventListener('contextmenu',function(e){e.preventDefault();" +
                 "__nt('menu:'+e.clientX+':'+e.clientY);});" +
