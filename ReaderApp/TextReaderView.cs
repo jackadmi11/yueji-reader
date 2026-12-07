@@ -58,7 +58,7 @@ namespace ReaderApp
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             var top = new Grid { Padding = new Thickness(8, 6, 8, 6) };
-            for (int i = 0; i < 7; i++)
+            for (int i = 0; i < 8; i++)
                 top.ColumnDefinitions.Add(new ColumnDefinition { Width = i == 1 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
 
             var back = new Button { Content = "← 书架" };
@@ -101,7 +101,7 @@ namespace ReaderApp
                     _font = v;
                     _aaBtn.Content = "字号" + _font;
                     if (_book != null) { _book.FontSizeOverride = _font; await LibraryService.SaveAsync(_books); }
-                    await ShowChapterAsync(_index);
+                    await ShowChapterAsync(_index, true);
                 };
                 fly.ShowAt(_aaBtn);
             };
@@ -114,18 +114,29 @@ namespace ReaderApp
                 _theme = (_theme + 1) % TextThemes.Length;
                 _themeBtn.Content = TextThemeNames[_theme];
                 if (_book != null) { _book.TextThemeOverride = _theme + 1; await LibraryService.SaveAsync(_books); }
-                await ShowChapterAsync(_index);
+                await ShowChapterAsync(_index, true);
             };
             Grid.SetColumn(_themeBtn, 4);
             top.Children.Add(_themeBtn);
 
+            _layoutBtn = new Button { Content = "滚动", Margin = new Thickness(0, 0, 4, 0) };
+            _layoutBtn.Click += async (s, e) =>
+            {
+                _scrollMode = !_scrollMode;
+                _layoutBtn.Content = _scrollMode ? "分页" : "滚动";
+                if (_book != null) { _book.TextLayout = _scrollMode ? "scroll" : "paged"; await LibraryService.SaveAsync(_books); }
+                await ShowChapterAsync(_index, true);
+            };
+            Grid.SetColumn(_layoutBtn, 5);
+            top.Children.Add(_layoutBtn);
+
             var bmBtn = new Button { Content = "书签", Margin = new Thickness(0, 0, 4, 0) };
             bmBtn.Click += async (s, e) => await AddBookmarkAsync();
-            Grid.SetColumn(bmBtn, 5);
+            Grid.SetColumn(bmBtn, 6);
             top.Children.Add(bmBtn);
 
             _pageText = new TextBlock { FontSize = 13, VerticalAlignment = VerticalAlignment.Center, Foreground = new SolidColorBrush(Colors.White) };
-            Grid.SetColumn(_pageText, 6);
+            Grid.SetColumn(_pageText, 7);
             top.Children.Add(_pageText);
 
             Grid.SetRow(top, 0);
@@ -207,6 +218,8 @@ namespace ReaderApp
                 if (_book == null) { if (BackRequested != null) BackRequested(); return; }
                 var settings = await SettingsService.LoadAsync();
                 _rtl = (_book.Direction ?? settings.Direction) == "rtl";
+                _scrollMode = _book.TextLayout == "scroll";
+                if (_layoutBtn != null) _layoutBtn.Content = _scrollMode ? "分页" : "滚动";
                 _font = _book.FontSizeOverride > 0 ? _book.FontSizeOverride : settings.FontSize;
                 _theme = _book.TextThemeOverride > 0 ? (_book.TextThemeOverride - 1) % TextThemes.Length : settings.TextTheme % TextThemes.Length;
                 _themeBtn.Content = TextThemeNames[_theme];
@@ -246,12 +259,22 @@ namespace ReaderApp
         private DateTime _ptrTime;
         private int _subPage, _subCount = 1;
         private bool _rtl;
+        private bool _scrollMode;
+        private Button _layoutBtn;
+        private double _restoreFrac = -1;   // 调字号/换主题/切模式后按进度回原位
+        private double _scrollFrac;          // 滚动模式当前进度
 
         private void Web_Tapped(object sender, Windows.UI.Xaml.Input.TappedRoutedEventArgs e)
         {
             var p = e.GetPosition(_web);
-            double w = _web.ActualWidth;
+            double w = _web.ActualWidth, h = _web.ActualHeight;
             if (w <= 0) return;
+            if (_scrollMode)
+            {
+                if (h > 0 && p.Y < h * 0.25) _ = TurnPageAsync(-1);
+                else if (h > 0 && p.Y > h * 0.75) _ = TurnPageAsync(1);
+                return;
+            }
             if (p.X < w * 0.3) _ = TurnPageAsync(_rtl ? 1 : -1);
             else if (p.X > w * 0.7) _ = TurnPageAsync(_rtl ? -1 : 1);
         }
@@ -260,6 +283,7 @@ namespace ReaderApp
         {
             if (!_ptrDown) return;
             _ptrDown = false;
+            if (_scrollMode) return; // 滚动模式用原生纵向滚动
             var settings = SettingsService.LoadAsync().Result;
             if (!settings.SwipeEnabled) return;
             var p = e.GetCurrentPoint(_web).Position;
@@ -292,6 +316,12 @@ namespace ReaderApp
                     int count = _epub != null ? _epub.Chapters.Count : (_mobi != null ? _mobi.Chapters.Count : (_txt != null ? _txt.Chapters.Count : 0));
                     _pageText.Text = (_index + 1) + "/" + count + " · " + (p + 1) + "/" + _subCount;
                 }
+            }
+            else if (v.StartsWith("sc:"))
+            {
+                double f;
+                if (double.TryParse(v.Substring(3), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out f))
+                    _scrollFrac = f;
             }
             else if (v == "edge:1")
             {
@@ -379,11 +409,16 @@ namespace ReaderApp
             _titleText.Text = "已加书签：" + label;
         }
 
-        private async Task ShowChapterAsync(int index)
+        private async Task ShowChapterAsync(int index, bool keepPos = false)
         {
             if (_book == null) return;
             int count = _epub != null ? _epub.Chapters.Count : (_mobi != null ? _mobi.Chapters.Count : _txt.Chapters.Count);
             index = Math.Max(0, Math.Min(index, count - 1));
+            // 记录当前进度，供重排版后恢复
+            if (keepPos)
+                _restoreFrac = _scrollMode ? _scrollFrac : (_subCount > 1 ? (double)_subPage / _subCount : 0);
+            else
+                _restoreFrac = -1;
             _index = index;
             _subPage = 0; _subCount = 1;
 
@@ -399,38 +434,64 @@ namespace ReaderApp
                 : (_mobi != null ? _mobi.GetChapterHtml(index) : _txt.GetChapterHtml(index));
             string bg = TextThemes[_theme][0];
             string fg = TextThemes[_theme][1];
-            string style = "<style>html,body{margin:0;padding:0;background:" + bg + ";color:" + fg +
-                ";font-size:" + _font + "px;line-height:" + _line.ToString(System.Globalization.CultureInfo.InvariantCulture) +
-                ";word-wrap:break-word;overflow:hidden;height:100%;}" +
-                "#ct{box-sizing:border-box;height:100vh;padding:14px 16px;column-gap:0;column-fill:auto;}" +
-                "p{margin:0 0 0.8em 0;}" +
-                "img{display:block;max-width:100%;max-height:92vh;height:auto;margin:0 auto 0.8em;break-inside:avoid;}</style>";
+            string lineStr = _line.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string restoreStr = _restoreFrac >= 0 ? _restoreFrac.ToString(System.Globalization.CultureInfo.InvariantCulture) : "-1";
+            string css;
+            if (_scrollMode)
+            {
+                css = "<style>html,body{margin:0;padding:0;background:" + bg + ";color:" + fg +
+                    ";font-size:" + _font + "px;line-height:" + lineStr + ";word-wrap:break-word;}" +
+                    "#ct{padding:14px 16px;}" +
+                    "p{margin:0 0 0.8em 0;}" +
+                    "img{display:block;max-width:100%;height:auto;margin:0 auto 0.8em;}</style>";
+            }
+            else
+            {
+                css = "<style>html,body{margin:0;padding:0;background:" + bg + ";color:" + fg +
+                    ";font-size:" + _font + "px;line-height:" + lineStr + ";word-wrap:break-word;overflow:hidden;height:100%;}" +
+                    "#vp{overflow:hidden;width:100vw;height:100vh;}" +
+                    "#ct{box-sizing:border-box;height:100vh;padding:14px 16px;column-gap:32px;column-fill:auto;}" +
+                    "p{margin:0 0 0.8em 0;}" +
+                    "img{display:block;max-width:100%;max-height:92vh;height:auto;margin:0 auto 0.8em;break-inside:avoid;}</style>";
+            }
             string script = "<script>" +
-                "var __p=0,__n=1,__s=0;" +
+                "var __scroll=" + (_scrollMode ? "true" : "false") + ",__p=0,__n=1,__s=0,__rf=" + restoreStr + ";" +
                 "function __w(){var c=document.getElementById('ct');if(!c)return;" +
+                "if(__scroll){var h=document.documentElement.scrollHeight-window.innerHeight;" +
+                "if(__rf>=0&&h>0)window.scrollTo(0,__rf*h);" +
+                "window.external.notify('pg:0:1');return;}" +
                 "var cs=window.getComputedStyle(c);" +
                 "__s=c.clientWidth-parseFloat(cs.paddingLeft)-parseFloat(cs.paddingRight);" +
                 "if(__s<50)__s=50;" +
                 "c.style.columnWidth=__s+'px';" +
-                "__n=Math.max(1,Math.round(c.scrollWidth/__s));" +
+                "__n=Math.max(1,Math.ceil((c.scrollWidth-32)/(__s+32)));" +
+                "if(__rf>=0){__p=Math.min(__n-1,Math.floor(__rf*__n));__rf=-1;}" +
                 "if(__p>=__n)__p=__n-1;" +
-                "c.style.transform='translateX('+(-__p*__s)+'px)';" +
+                "c.style.transition='none';" +
+                "c.style.transform='translateX('+(-__p*(__s+32))+'px)';" +
                 "window.external.notify('pg:'+__p+':'+__n);}" +
-                "function __go(d){var c=document.getElementById('ct');if(!c)return;" +
+                "function __go(d){if(__scroll){window.scrollBy(0,d*window.innerHeight*0.9);return;}" +
+                "var c=document.getElementById('ct');if(!c)return;" +
                 "var t=__p+d;if(t<0){window.external.notify('edge:-1');return;}" +
                 "if(t>=__n){window.external.notify('edge:1');return;}" +
                 "__p=t;c.style.transition='transform .22s ease-out';" +
-                "c.style.transform='translateX('+(-__p*__s)+'px)';" +
+                "c.style.transform='translateX('+(-__p*(__s+32))+'px)';" +
                 "window.external.notify('pg:'+__p+':'+__n);}" +
                 "function __init(){var b=document.body;if(!b)return;" +
                 "if(!document.getElementById('ct')){var c=document.createElement('div');c.id='ct';" +
                 "while(b.firstChild){c.appendChild(b.firstChild);}b.appendChild(c);}" +
+                "if(!__scroll&&!document.getElementById('vp')){var v=document.createElement('div');v.id='vp';" +
+                "b.insertBefore(v,c);v.appendChild(c);}" +
                 "__w();}" +
                 "window.addEventListener('load',function(){setTimeout(__init,50);});" +
                 "window.addEventListener('resize',function(){__w();});" +
+                "window.addEventListener('scroll',function(){if(!__scroll)return;" +
+                "var h=document.documentElement.scrollHeight-window.innerHeight;" +
+                "window.external.notify('sc:'+(h>0?window.pageYOffset/h:0));" +
+                "if(h>0&&window.pageYOffset>=h-4)window.external.notify('edge:1');});" +
                 "setTimeout(__init,300);" +
                 "</script>";
-            style += script;
+            string style = css + script;
             html = Regex.Replace(html, "<head(\\s[^>]*)?>", m => m.Value + style, RegexOptions.IgnoreCase);
             if (html.IndexOf("<head", StringComparison.OrdinalIgnoreCase) < 0)
             {

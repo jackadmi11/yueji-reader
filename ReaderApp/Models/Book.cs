@@ -18,6 +18,7 @@ namespace ReaderApp.Models
         [DataMember] public string Series { get; set; }
         [DataMember] public string Tags { get; set; }
         [DataMember] public string ModeOverride { get; set; } // auto|text|comic
+        [DataMember] public string TextLayout { get; set; }   // null/paged=分页 scroll=滚动
         [DataMember] public string Direction { get; set; }      // null=跟随全局 ltr|rtl
         [DataMember] public int FontSizeOverride { get; set; }  // 0=跟随全局
         [DataMember] public int TextThemeOverride { get; set; } // 0=跟随全局，否则索引+1
