@@ -82,11 +82,8 @@ namespace ReaderApp
         {
             var root = new Grid();
             root.Background = new SolidColorBrush(Color.FromArgb(255, ImageThemes[_imgTheme][0], ImageThemes[_imgTheme][1], ImageThemes[_imgTheme][2]));
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            var top = new Grid { Padding = new Thickness(8, 6, 8, 6) };
+            var top = new Grid { Padding = new Thickness(8, 6, 8, 6), Background = new SolidColorBrush(Color.FromArgb(200, 16, 16, 22)), VerticalAlignment = VerticalAlignment.Top };
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -136,7 +133,7 @@ namespace ReaderApp
             Grid.SetColumn(_pageText, 5);
             top.Children.Add(_pageText);
 
-            Grid.SetRow(top, 0);
+            _topBar = top;
             root.Children.Add(top);
 
             _image = new Image
@@ -160,7 +157,6 @@ namespace ReaderApp
             };
             _scroll.SizeChanged += (s, e) => { if (!_stripMode) FitImage(); };
             AttachGestures(_scroll);
-            Grid.SetRow(_scroll, 1);
             root.Children.Add(_scroll);
 
             _stripPanel = new StackPanel { Orientation = Orientation.Vertical };
@@ -175,10 +171,10 @@ namespace ReaderApp
                 Visibility = Visibility.Collapsed
             };
             _stripScroll.ViewChanged += StripScroll_ViewChanged;
-            Grid.SetRow(_stripScroll, 1);
+            AttachGestures(_stripScroll);
             root.Children.Add(_stripScroll);
 
-            var bottom = new Grid { Padding = new Thickness(8, 6, 8, 6) };
+            var bottom = new Grid { Padding = new Thickness(8, 6, 8, 6), Background = new SolidColorBrush(Color.FromArgb(200, 16, 16, 22)), VerticalAlignment = VerticalAlignment.Bottom };
             bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -203,10 +199,51 @@ namespace ReaderApp
             Grid.SetColumn(_next, 2);
             bottom.Children.Add(_next);
 
-            Grid.SetRow(bottom, 2);
+            _bottomBar = bottom;
             root.Children.Add(bottom);
 
             Root = root;
+            ScheduleHideBars();
+        }
+
+        private Grid _topBar, _bottomBar;
+        private bool _barsVisible = true;
+        private DispatcherTimer _hideTimer;
+
+        private void ScheduleHideBars()
+        {
+            if (_hideTimer == null)
+            {
+                _hideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+                _hideTimer.Tick += (s, e) => { _hideTimer.Stop(); if (_barsVisible) ToggleBars(false); };
+            }
+            _hideTimer.Stop();
+            _hideTimer.Start();
+        }
+
+        private void ToggleBars(bool show)
+        {
+            _barsVisible = show;
+            if (_topBar != null) FadeBar(_topBar, show ? 1 : 0);
+            if (_bottomBar != null) FadeBar(_bottomBar, show ? 1 : 0);
+            if (show) ScheduleHideBars();
+            else if (_hideTimer != null) _hideTimer.Stop();
+        }
+
+        private static void FadeBar(UIElement bar, double to)
+        {
+            var sb = new Windows.UI.Xaml.Media.Animation.Storyboard();
+            var anim = new Windows.UI.Xaml.Media.Animation.DoubleAnimation
+            {
+                To = to,
+                Duration = TimeSpan.FromMilliseconds(180),
+                EasingFunction = new Windows.UI.Xaml.Media.Animation.CubicEase { EasingMode = Windows.UI.Xaml.Media.Animation.EasingMode.EaseOut }
+            };
+            Windows.UI.Xaml.Media.Animation.Storyboard.SetTarget(anim, bar);
+            Windows.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(anim, "Opacity");
+            sb.Children.Add(anim);
+            sb.Begin();
+            bar.IsHitTestVisible = to > 0.5;
         }
 
         private bool _ptrDown;
@@ -255,6 +292,7 @@ namespace ReaderApp
                 _dragDx = 0;
                 _ptrStart = e.GetCurrentPoint(sv).Position;
                 _ptrTime = DateTime.Now;
+                if (_barsVisible) ScheduleHideBars();
             };
             sv.PointerMoved += (s, e) =>
             {
@@ -383,14 +421,15 @@ namespace ReaderApp
 
         private void Area_Tapped(object sender, TappedRoutedEventArgs e)
         {
-            if (_book == null || _stripMode) return;
+            if (_book == null) return;
             var sv = (ScrollViewer)sender;
             var pos = e.GetPosition(sv);
             double w = sv.ActualWidth;
             if (w <= 0) return;
+            if (_stripMode) { ToggleBars(!_barsVisible); return; }
             if (pos.X < w * 0.35) _ = ShowPageAsync(_index + (_rtl ? 1 : -1));
             else if (pos.X > w * 0.65) _ = ShowPageAsync(_index + (_rtl ? -1 : 1));
-            else ToggleZoom();
+            else ToggleBars(!_barsVisible);
         }
 
         private async Task ToggleModeAsync()
@@ -678,6 +717,7 @@ namespace ReaderApp
         public void Close()
         {
             _stripSeq++;
+            if (_hideTimer != null) _hideTimer.Stop();
             _ = StatsService.EndSessionAsync();
             if (_comic != null) { _comic.Dispose(); _comic = null; }
             _pdf = null;

@@ -53,11 +53,8 @@ namespace ReaderApp
         {
             var root = new Grid();
             root.Background = new SolidColorBrush(Color.FromArgb(255, 16, 16, 20));
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            var top = new Grid { Padding = new Thickness(8, 6, 8, 6) };
+            var top = new Grid { Padding = new Thickness(8, 6, 8, 6), Background = new SolidColorBrush(Color.FromArgb(200, 16, 16, 22)), VerticalAlignment = VerticalAlignment.Top };
             for (int i = 0; i < 8; i++)
                 top.ColumnDefinitions.Add(new ColumnDefinition { Width = i == 1 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
 
@@ -139,13 +136,13 @@ namespace ReaderApp
             Grid.SetColumn(_pageText, 7);
             top.Children.Add(_pageText);
 
-            Grid.SetRow(top, 0);
+            _topBar = top;
             root.Children.Add(top);
 
             _web = new WebView();
             _web.ScriptNotify += Web_ScriptNotify;
             _web.Tapped += Web_Tapped;
-            _web.PointerPressed += (s, e) => { _ptrDown = true; _ptrStart = e.GetCurrentPoint(_web).Position; _ptrTime = DateTime.Now; };
+            _web.PointerPressed += (s, e) => { _ptrDown = true; _ptrStart = e.GetCurrentPoint(_web).Position; _ptrTime = DateTime.Now; if (_barsVisible) ScheduleHideBars(); };
             _web.PointerReleased += Web_PointerReleased;
             _web.PointerCanceled += (s, e) => { _ptrDown = false; };
             _web.RightTapped += (s, e) => { e.Handled = true; ShowTextMenu(e.GetPosition(_web)); };
@@ -155,7 +152,6 @@ namespace ReaderApp
                 e.Handled = true;
                 ShowTextMenu(e.GetPosition(_web));
             };
-            Grid.SetRow(_web, 1);
             root.Children.Add(_web);
 
             _tocList = new ListView
@@ -176,10 +172,9 @@ namespace ReaderApp
                     await ShowChapterAsync(idx);
                 }
             };
-            Grid.SetRow(_tocList, 1);
             root.Children.Add(_tocList);
 
-            var bottom = new Grid { Padding = new Thickness(8, 6, 8, 6) };
+            var bottom = new Grid { Padding = new Thickness(8, 6, 8, 6), Background = new SolidColorBrush(Color.FromArgb(200, 16, 16, 22)), VerticalAlignment = VerticalAlignment.Bottom };
             bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -203,10 +198,51 @@ namespace ReaderApp
             Grid.SetColumn(_next, 2);
             bottom.Children.Add(_next);
 
-            Grid.SetRow(bottom, 2);
+            _bottomBar = bottom;
             root.Children.Add(bottom);
 
             Root = root;
+            ScheduleHideBars();
+        }
+
+        private Grid _topBar, _bottomBar;
+        private bool _barsVisible = true;
+        private DispatcherTimer _hideTimer;
+
+        private void ScheduleHideBars()
+        {
+            if (_hideTimer == null)
+            {
+                _hideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+                _hideTimer.Tick += (s, e) => { _hideTimer.Stop(); if (_barsVisible) ToggleBars(false); };
+            }
+            _hideTimer.Stop();
+            _hideTimer.Start();
+        }
+
+        private void ToggleBars(bool show)
+        {
+            _barsVisible = show;
+            if (_topBar != null) FadeBar(_topBar, show ? 1 : 0);
+            if (_bottomBar != null) FadeBar(_bottomBar, show ? 1 : 0);
+            if (show) ScheduleHideBars();
+            else if (_hideTimer != null) _hideTimer.Stop();
+        }
+
+        private static void FadeBar(UIElement bar, double to)
+        {
+            var sb = new Windows.UI.Xaml.Media.Animation.Storyboard();
+            var anim = new Windows.UI.Xaml.Media.Animation.DoubleAnimation
+            {
+                To = to,
+                Duration = TimeSpan.FromMilliseconds(180),
+                EasingFunction = new Windows.UI.Xaml.Media.Animation.CubicEase { EasingMode = Windows.UI.Xaml.Media.Animation.EasingMode.EaseOut }
+            };
+            Windows.UI.Xaml.Media.Animation.Storyboard.SetTarget(anim, bar);
+            Windows.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(anim, "Opacity");
+            sb.Children.Add(anim);
+            sb.Begin();
+            bar.IsHitTestVisible = to > 0.5;
         }
 
         public async Task OpenAsync(string bookId)
@@ -249,6 +285,7 @@ namespace ReaderApp
 
         public void Close()
         {
+            if (_hideTimer != null) _hideTimer.Stop();
             _ = StatsService.EndSessionAsync();
             if (_epub != null) { _epub.Dispose(); _epub = null; }
             _txt = null;
@@ -271,12 +308,14 @@ namespace ReaderApp
             if (w <= 0) return;
             if (_scrollMode)
             {
-                if (h > 0 && p.Y < h * 0.25) _ = TurnPageAsync(-1);
-                else if (h > 0 && p.Y > h * 0.75) _ = TurnPageAsync(1);
+                if (h > 0 && p.Y < h * 0.2) { _ = TurnPageAsync(-1); return; }
+                if (h > 0 && p.Y > h * 0.8) { _ = TurnPageAsync(1); return; }
+                ToggleBars(!_barsVisible);
                 return;
             }
             if (p.X < w * 0.3) _ = TurnPageAsync(_rtl ? 1 : -1);
             else if (p.X > w * 0.7) _ = TurnPageAsync(_rtl ? -1 : 1);
+            else ToggleBars(!_barsVisible);
         }
 
         private void Web_PointerReleased(object sender, Windows.UI.Xaml.Input.PointerRoutedEventArgs e)
