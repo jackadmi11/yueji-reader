@@ -93,9 +93,11 @@ namespace ReaderApp
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var back = new Button { Content = "← 书架" };
             back.Click += (s, e) => { if (BackRequested != null) BackRequested(); };
+            if (BackRequested == null) back.Visibility = Visibility.Collapsed;
             Grid.SetColumn(back, 0);
             top.Children.Add(back);
             var title = new TextBlock { Text = "设置", FontSize = 20, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Colors.White), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+            if (BackRequested == null) title.Visibility = Visibility.Collapsed;
             Grid.SetColumn(title, 1);
             top.Children.Add(title);
             _savedHint = new TextBlock { Text = "改动即时保存", FontSize = 12, Foreground = new SolidColorBrush(Color.FromArgb(255, 138, 147, 166)), VerticalAlignment = VerticalAlignment.Center };
@@ -247,14 +249,20 @@ namespace ReaderApp
             // 恢复默认后重建整页
             var old = Root;
             BuildUi();
-            if (old != null && old.Parent is Grid host)
+            if (old == null) return;
+            var panel = old.Parent as Panel;
+            if (panel != null)
             {
                 int row = Grid.GetRow(old);
                 int span = Grid.GetRowSpan(old);
-                host.Children.Remove(old);
+                panel.Children.Remove(old);
                 Grid.SetRow(Root, row);
                 Grid.SetRowSpan(Root, span);
-                host.Children.Add(Root);
+                panel.Children.Add(Root);
+            }
+            else if (old.Parent is ContentControl cc)
+            {
+                cc.Content = Root;
             }
         }
 

@@ -14,6 +14,7 @@ namespace ReaderApp.Models
         [DataMember] public int CurrentPage { get; set; }
         [DataMember] public string CoverPath { get; set; }
         [DataMember] public string AddedAt { get; set; }
+        [DataMember] public string LastReadAt { get; set; }
         [DataMember] public string Series { get; set; }
         [DataMember] public string Tags { get; set; }
         [DataMember] public string ModeOverride { get; set; } // auto|text|comic

@@ -18,11 +18,80 @@ namespace ReaderApp
         private List<Book> _books = new List<Book>();
         private readonly ObservableCollection<Book> _display = new ObservableCollection<Book>();
         private bool _filterInit;
+        private Book _continueBook;
+        private bool _statsBuilt, _settingsBuilt;
 
         public MainPage()
         {
             InitializeComponent();
             BooksGrid.ItemsSource = _display;
+        }
+
+        private async void MainPivot_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (MainPivot == null) return;
+            int idx = MainPivot.SelectedIndex;
+            if (idx == 1) BuildTagLists();
+            else if (idx == 2 && !_statsBuilt) { _statsBuilt = true; await BuildStatsAsync(); }
+            else if (idx == 3 && !_settingsBuilt) { _settingsBuilt = true; await BuildSettingsAsync(); }
+        }
+
+        private void BuildTagLists()
+        {
+            var series = _books.Where(b => !string.IsNullOrEmpty(b.Series)).Select(b => b.Series).Distinct().OrderBy(x => x).ToList();
+            var tags = _books.Where(b => !string.IsNullOrEmpty(b.Tags))
+                .SelectMany(b => b.Tags.Split(new[] { ',', '，', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                .Distinct().OrderBy(x => x).ToList();
+            SeriesList.ItemsSource = series;
+            TagList.ItemsSource = tags;
+        }
+
+        private void SeriesList_ItemClick(object sender, ItemClickEventArgs e)
+        {
+            var s = e.ClickedItem as string;
+            if (s == null) return;
+            SeriesFilter.SelectedItem = s;
+            MainPivot.SelectedIndex = 0;
+        }
+
+        private void TagList_ItemClick(object sender, ItemClickEventArgs e)
+        {
+            var t = e.ClickedItem as string;
+            if (t == null) return;
+            TagFilter.SelectedItem = t;
+            MainPivot.SelectedIndex = 0;
+        }
+
+        private void ContinueButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_continueBook != null) OpenBook(_continueBook);
+        }
+
+        private void UpdateContinueCard()
+        {
+            _continueBook = _books.Where(b => b.PageCount > 0)
+                .OrderByDescending(b => b.LastReadAt ?? "")
+                .FirstOrDefault();
+            if (_continueBook == null)
+            {
+                ContinueCard.Visibility = Visibility.Collapsed;
+                return;
+            }
+            ContinueCard.Visibility = Visibility.Visible;
+            ContinueTitle.Text = _continueBook.Title;
+            ContinueProgress.Text = _continueBook.ProgressText;
+            ContinueCover.Source = _continueBook.CoverImage;
+        }
+
+        private async Task UpdateTodayAsync()
+        {
+            var data = await Services.StatsService.LoadAsync();
+            int sec; data.PerDaySeconds.TryGetValue(DateTime.Today.ToString("yyyy-MM-dd"), out sec);
+            int min = sec / 60;
+            TodayText.Text = "今日阅读 " + min + " 分钟";
+            TodayGoal.Text = "目标 " + data.DailyGoalMinutes + " 分钟";
+            TodayProgress.Maximum = Math.Max(1, data.DailyGoalMinutes);
+            TodayProgress.Value = Math.Min(min, data.DailyGoalMinutes);
         }
 
         protected override async void OnNavigatedTo(NavigationEventArgs e)
@@ -45,6 +114,9 @@ namespace ReaderApp
             _books = await LibraryService.LoadAsync();
             RebuildFilters();
             ApplyFilter();
+            UpdateContinueCard();
+            await UpdateTodayAsync();
+            if (MainPivot != null && MainPivot.SelectedIndex == 1) BuildTagLists();
         }
 
         private void RebuildFilters()
@@ -141,7 +213,7 @@ namespace ReaderApp
             if (files == null || files.Count == 0) return;
 
             ImportButton.IsEnabled = false;
-            ImportButton.Content = "导入中…";
+            ImportButton.Label = "导入中…";
             int ok = 0, fail = 0;
             string lastErr = "";
             foreach (var file in files)
@@ -157,7 +229,7 @@ namespace ReaderApp
             await LibraryService.SaveAsync(_books);
             await ReloadAsync();
             ImportButton.IsEnabled = true;
-            ImportButton.Content = "导入书籍";
+            ImportButton.Label = "导入";
             if (fail > 0)
                 await new Windows.UI.Popups.MessageDialog("成功 " + ok + " 本，失败 " + fail + " 本。\n" + lastErr, "导入结果").ShowAsync();
         }
@@ -247,33 +319,20 @@ namespace ReaderApp
             await dlg.ShowAsync();
         }
 
-        private SettingsView _settingsView;
-
-        private async void SettingsButton_Click(object sender, RoutedEventArgs e)
+        private async Task BuildSettingsAsync()
         {
             try
             {
-                _settingsView = new SettingsView();
-                _settingsView.BackRequested = CloseSettings;
-                _settingsView.ExportLog = ExportLogAsync;
-                await _settingsView.OpenAsync();
-                var host = (Grid)Content;
-                Grid.SetRowSpan(_settingsView.Root, 4);
-                host.Children.Add(_settingsView.Root);
+                var view = new SettingsView();
+                view.ExportLog = ExportLogAsync;
+                await view.OpenAsync();
+                SettingsHost.Content = view.Root;
             }
             catch (Exception ex)
             {
                 Services.Trace.Log("settings EXCEPTION " + ex);
-                CloseSettings();
+                SettingsHost.Content = new TextBlock { Text = "设置页加载失败：" + ex.Message, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(16) };
             }
-        }
-
-        private void CloseSettings()
-        {
-            if (_settingsView == null) return;
-            var host = (Grid)Content;
-            if (_settingsView.Root != null) host.Children.Remove(_settingsView.Root);
-            _settingsView = null;
         }
 
         private async void LogButton_Click(object sender, RoutedEventArgs e)
@@ -308,12 +367,12 @@ namespace ReaderApp
             await new Windows.UI.Popups.MessageDialog("日志已导出。", "阅己 Reader").ShowAsync();
         }
 
-        private async void StatsButton_Click(object sender, RoutedEventArgs e)
+        private async Task BuildStatsAsync()
         {
             var data = await Services.StatsService.LoadAsync();
             var bms = await Services.StatsService.LoadBookmarksAsync();
 
-            var panel = new StackPanel();
+            var panel = new StackPanel { Margin = new Thickness(12, 8, 12, 24), MaxWidth = 680 };
             var today = DateTime.Today;
             int todaySec; data.PerDaySeconds.TryGetValue(today.ToString("yyyy-MM-dd"), out todaySec);
             int totalSec = data.PerDaySeconds.Values.Sum();
@@ -376,10 +435,26 @@ namespace ReaderApp
             }
             panel.Children.Add(cal);
 
-            var goalBox = new TextBox { Header = "每日目标（分钟）", Text = data.DailyGoalMinutes.ToString(), Margin = new Thickness(0, 8, 0, 0) };
-            panel.Children.Add(goalBox);
+            panel.Children.Add(new TextBlock { Text = "每日目标（分钟）", Margin = new Thickness(0, 16, 0, 4) });
+            var goalRow = new Grid();
+            goalRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            goalRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var goalSlider = new Slider { Minimum = 10, Maximum = 180, StepFrequency = 5, Value = Math.Min(180, Math.Max(10, data.DailyGoalMinutes)), VerticalAlignment = VerticalAlignment.Center };
+            var goalValue = new TextBlock { Text = data.DailyGoalMinutes + " 分钟", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0), Width = 64 };
+            goalSlider.ValueChanged += async (s, ev) =>
+            {
+                int g = (int)ev.NewValue;
+                data.DailyGoalMinutes = g;
+                goalValue.Text = g + " 分钟";
+                goalBar.Maximum = Math.Max(1, g);
+                goalBar.Value = Math.Min(todaySec / 60, g);
+                await Services.StatsService.SaveAsync();
+            };
+            Grid.SetColumn(goalSlider, 0); Grid.SetColumn(goalValue, 1);
+            goalRow.Children.Add(goalSlider); goalRow.Children.Add(goalValue);
+            panel.Children.Add(goalRow);
 
-            panel.Children.Add(new TextBlock { Text = "书签（选中后点下方按钮跳转）", Margin = new Thickness(0, 12, 0, 4) });
+            panel.Children.Add(new TextBlock { Text = "书签（选中后点下方按钮跳转）", Margin = new Thickness(0, 16, 0, 4) });
             var bmList = new ListView { ItemsSource = bms, DisplayMemberPath = "DisplayLabel", Height = 160, SelectionMode = ListViewSelectionMode.Single };
             panel.Children.Add(bmList);
             var bmBtns = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
@@ -388,19 +463,6 @@ namespace ReaderApp
             bmBtns.Children.Add(jumpBtn); bmBtns.Children.Add(delBtn);
             panel.Children.Add(bmBtns);
 
-            var dlg = new ContentDialog
-            {
-                Title = "统计与书签",
-                Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 420 },
-                PrimaryButtonText = "保存目标",
-                SecondaryButtonText = "关闭"
-            };
-            dlg.PrimaryButtonClick += async (s, ev) =>
-            {
-                int g;
-                if (int.TryParse(goalBox.Text, out g) && g > 0 && g <= 1440) data.DailyGoalMinutes = g;
-                await Services.StatsService.SaveAsync();
-            };
             jumpBtn.Click += async (s, ev) =>
             {
                 var bm = bmList.SelectedItem as Services.Bookmark;
@@ -409,7 +471,6 @@ namespace ReaderApp
                 if (book == null) return;
                 book.CurrentPage = bm.Page;
                 await LibraryService.SaveAsync(_books);
-                dlg.Hide();
                 OpenBook(book);
             };
             delBtn.Click += async (s, ev) =>
@@ -421,7 +482,7 @@ namespace ReaderApp
                 bmList.ItemsSource = null;
                 bmList.ItemsSource = bms;
             };
-            await dlg.ShowAsync();
+            StatsHost.Content = panel;
         }
 
         private ReaderView _reader;
@@ -431,6 +492,8 @@ namespace ReaderApp
         {
             try
             {
+                book.LastReadAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                await LibraryService.SaveAsync(_books);
                 var host = (Grid)Content;
                 string kind = book.Kind;
                 if (book.ModeOverride == "text" && (kind == "comic" || kind == "comicimg")) kind = "mobi";
@@ -439,7 +502,7 @@ namespace ReaderApp
                 {
                     _textReader = new TextReaderView();
                     _textReader.BackRequested = CloseReader;
-                    Grid.SetRowSpan(_textReader.Root, 4);
+                    Grid.SetRowSpan(_textReader.Root, 2);
                     host.Children.Add(_textReader.Root);
                     await _textReader.OpenAsync(book.Id);
                 }
@@ -448,7 +511,7 @@ namespace ReaderApp
                     _reader = new ReaderView();
                     _reader.EffectiveKind = kind;
                     _reader.BackRequested = CloseReader;
-                    Grid.SetRowSpan(_reader.Root, 4);
+                    Grid.SetRowSpan(_reader.Root, 2);
                     host.Children.Add(_reader.Root);
                     await _reader.OpenAsync(book.Id);
                 }
@@ -561,6 +624,7 @@ namespace ReaderApp
                 _textReader = null;
             }
             await ReloadAsync();
+            if (_statsBuilt) await BuildStatsAsync();
         }
     }
 }
