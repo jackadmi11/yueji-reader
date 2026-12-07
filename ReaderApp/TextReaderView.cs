@@ -125,13 +125,16 @@ namespace ReaderApp
                 var p = e.GetPosition(_web);
                 Services.Trace.Log("xaml tap " + (int)p.X + "," + (int)p.Y);
                 CancelJsLongPress();
+                CancelJsMenu("xaml tap");
                 HandleZoneTap(p.X, p.Y);
             };
-            _web.RightTapped += (s, e) => { e.Handled = true; TryShowMenu(e.GetPosition(_web)); };
+            _web.RightTapped += (s, e) => { e.Handled = true; CancelJsMenu("righttap"); Services.Trace.Log("xaml righttap"); TryShowMenu(e.GetPosition(_web)); };
             _web.Holding += (s, e) =>
             {
                 if (e.HoldingState != Windows.UI.Input.HoldingState.Started) return;
                 e.Handled = true;
+                CancelJsMenu("holding");
+                Services.Trace.Log("xaml holding");
                 TryShowMenu(e.GetPosition(_web));
             };
             _web.PointerPressed += (s, e) =>
@@ -295,6 +298,7 @@ namespace ReaderApp
         public void Close()
         {
             if (_hideTimer != null) _hideTimer.Stop();
+            if (_jsMenuTimer != null) _jsMenuTimer.Stop();
             CloseBookSettings();
             _ = StatsService.EndSessionAsync();
             if (_epub != null) { _epub.Dispose(); _epub = null; }
@@ -379,6 +383,7 @@ namespace ReaderApp
         // 双通道去重：XAML 触控与页面脚本可能同时上报同一动作
         private void HandleZoneTap(double x, double y)
         {
+            CancelJsMenu("tap");
             if ((DateTime.Now - _lastTapAt).TotalMilliseconds < 400) return;
             _lastTapAt = DateTime.Now;
             double w = _web.ActualWidth, h = _web.ActualHeight;
@@ -423,6 +428,37 @@ namespace ReaderApp
             _lastMenuAt = DateTime.Now;
             try { ShowTextMenu(pos); }
             catch (Exception ex) { Services.Trace.Log("menu EXCEPTION " + ex); }
+        }
+
+        // 15254 上触控"抬起"信号晚于 600ms 长按计时：JS 报来的菜单先挂起 350ms，
+        // 期间收到任何点按信号即判定为单击并取消；真长按由 XAML Holding 即时弹出，不受影响
+        private DispatcherTimer _jsMenuTimer;
+        private Windows.Foundation.Point _jsMenuPos;
+
+        private void ScheduleJsMenu(Windows.Foundation.Point pos)
+        {
+            _jsMenuPos = pos;
+            if (_jsMenuTimer == null)
+            {
+                _jsMenuTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+                _jsMenuTimer.Tick += (s, e) =>
+                {
+                    _jsMenuTimer.Stop();
+                    Services.Trace.Log("js menu fired");
+                    TryShowMenu(_jsMenuPos);
+                };
+            }
+            _jsMenuTimer.Stop();
+            _jsMenuTimer.Start();
+        }
+
+        private void CancelJsMenu(string reason)
+        {
+            if (_jsMenuTimer != null && _jsMenuTimer.IsEnabled)
+            {
+                _jsMenuTimer.Stop();
+                Services.Trace.Log("js menu cancelled by " + reason);
+            }
         }
 
         private async void Web_ScriptNotify(object sender, NotifyEventArgs e)
@@ -490,7 +526,7 @@ namespace ReaderApp
                 if (parts.Length >= 3
                     && double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out x)
                     && double.TryParse(parts[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out y))
-                    TryShowMenu(new Windows.Foundation.Point(x * JsToXamlScale(), y * JsToXamlScale()));
+                    ScheduleJsMenu(new Windows.Foundation.Point(x * JsToXamlScale(), y * JsToXamlScale()));
             }
             else if (v.StartsWith("jserr:"))
             {
