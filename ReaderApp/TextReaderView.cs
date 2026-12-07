@@ -93,11 +93,26 @@ namespace ReaderApp
             // C# 侧按时间戳去重，防止两层同时上报造成双触发
             _web = new WebView();
             _web.ScriptNotify += Web_ScriptNotify;
-            // 诊断：记录导航结果与控件尺寸（只记日志，不改行为）
-            _web.NavigationCompleted += (s, e) =>
+            // 诊断 + 首屏唤醒：15254 的 WebView 首次渲染不合成（黑屏），
+            // 切后台回来才画——等效做法是加载后主动轻推滚动触发重绘
+            _web.NavigationCompleted += async (s, e) =>
             {
                 Services.Trace.Log("text navdone ok=" + e.IsSuccess + " status=" + e.WebErrorStatus
                     + " webW=" + _web.ActualWidth + " webH=" + _web.ActualHeight);
+                if (!e.IsSuccess) return;
+                try
+                {
+                    await Task.Delay(500);
+                    await _web.InvokeScriptAsync("eval", new[] { "__nudge&&__nudge();" });
+                    // XAML 侧：微动布局强制系统重新合成 WebView 画面
+                    var m = _web.Margin;
+                    _web.Margin = new Thickness(m.Left, m.Top + 1, m.Right, m.Bottom);
+                    await Task.Delay(120);
+                    _web.Margin = m;
+                    await Task.Delay(700);
+                    await _web.InvokeScriptAsync("eval", new[] { "__nudge&&__nudge();" });
+                }
+                catch { }
             };
             _web.Tapped += (s, e) =>
             {
@@ -657,6 +672,14 @@ namespace ReaderApp
                 "__w();}" +
                 "window.addEventListener('load',function(){setTimeout(__init,50);});" +
                 "window.addEventListener('resize',function(){__w();});" +
+                // 首屏唤醒：微滚动+强制回流，触发 15254 WebView 的合成器重绘
+                "function __nudge(){try{" +
+                "if(__scroll){var y=window.pageYOffset;window.scrollTo(0,y+1);window.scrollTo(0,y);}" +
+                "else{var c=document.getElementById('ct');if(c){var t=c.style.transform;" +
+                "c.style.transform='translateX(1px)';void c.offsetWidth;c.style.transform=t;}}" +
+                "document.documentElement.style.opacity='0.999';void document.documentElement.offsetWidth;" +
+                "document.documentElement.style.opacity='1';" +
+                "window.external.notify('nudge:1');}catch(e){window.external.notify('nudge:err');}}" +
                 "window.addEventListener('scroll',function(){if(!__scroll)return;" +
                 "var h=document.documentElement.scrollHeight-window.innerHeight;" +
                 "window.external.notify('sc:'+(h>0?window.pageYOffset/h:0));" +
