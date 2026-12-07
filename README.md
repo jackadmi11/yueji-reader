@@ -12,11 +12,16 @@ CBZ / ZIP / PDF / EPUB / TXT / MOBI / AZW / AZW3
 - DRM 加密书明确拒绝（法律边界）
 
 ## 功能
+- 主界面 UWP 风格 Pivot 四标签：书库 / 标签 / 统计 / 设置；继续阅读卡片、今日进度、底部命令栏
 - 书架：封面/进度/系列/标签/搜索/筛选；批量导入
 - 长按（触摸/平板）或右键（键鼠）统一菜单：打开 / 编辑信息 / 移出书架 / 书签 / 标注
 - 删除只移书架记录，**不删源文件**
-- 漫画/PDF：点按左右翻页、中间放大、捏合缩放、深/黑/纸底色
-- 文本：目录、字号循环、四套主题（纸色/夜间/白/绿）、章节滑条
+- **每本书专属阅读设置面板**：阅读页点「⚙ 设置」整屏弹出，大按钮竖屏友好；本书设置自动记忆，只影响这本书
+- 全局设置页：分组可视化、即时生效、实时预览、一键恢复默认
+- 漫画/PDF：点按左右翻页、**左右滑动跟手翻页动画**、捏合缩放、深/黑/纸底色、**条漫连续滚动模式**（按屏幕物理像素解码，高分屏不模糊）
+- 文本：**分页阅读（CSS 分栏+翻页动画）/ 滚动阅读双模式**每本可切换；目录、**字号 14–40 滑条**、四套主题（纸色/夜间/白/绿）、章节滑条；调字号/换主题/切模式**保持当前阅读进度**
+- **日本漫画右开（RTL）**：全局默认 + 每本书覆盖，点按/滑动/滑条全镜像
+- **沉浸式阅读**：上下工具栏悬浮半透明、点中间显隐、自动淡出；鼠标悬停边缘唤出（小说/漫画通用）
 - 书签 + 文字标注（笔记），统计面板可查看/跳转/删除
 - 阅读统计：今日时长/目标进度、累计、阅读天数、月日历
 - 日志一键导出排错
@@ -44,11 +49,13 @@ CBZ / ZIP / PDF / EPUB / TXT / MOBI / AZW / AZW3
 - 复用本项目代码请保留上述署名与许可证；详见 [NOTICE.md](NOTICE.md)。
 
 ## 已知限制
-- 滑动翻页、条漫连续滚动：挂起待优化（当前点按/按钮/滑条翻页）
 - 仅侧载分发（平台商店已关闭）
 - 个别引用指向非图片资源的插图会跳过（容错）
+- Win10 Mobile 15254 的 WebView 为老 EdgeHTML 内核，已针对其视口缩放、首帧渲染、触控事件缺失做专门适配；其他未测试的旧版本不保证体验
 
 ## English
 A local-only, free, open-source ebook reader for Windows 10 Mobile (Lumia) and Windows 10 desktop.
-Supports CBZ/ZIP/PDF/EPUB/TXT/MOBI/AZW/AZW3, auto classifies text/mixed/image-only books,
+Supports CBZ/ZIP/PDF/EPUB/TXT/MOBI/AZW/AZW3, auto classifies text/mixed/image-only books.
+Per-book settings panel (font 14–40, themes, paged/scroll layout, RTL for manga), swipe page-turn
+with follow-finger animation, webtoon strip mode, immersive auto-hiding toolbars,
 long-press/right-click context menu, bookmarks & notes, reading stats. GPL-3.0. Sideload only.
