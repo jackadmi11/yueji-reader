@@ -102,15 +102,20 @@ namespace ReaderApp
                 if (!e.IsSuccess) return;
                 try
                 {
-                    await Task.Delay(500);
+                    await Task.Delay(450);
                     await _web.InvokeScriptAsync("eval", new[] { "__nudge&&__nudge();" });
-                    // XAML 侧：微动布局强制系统重新合成 WebView 画面
-                    var m = _web.Margin;
-                    _web.Margin = new Thickness(m.Left, m.Top + 1, m.Right, m.Bottom);
-                    await Task.Delay(120);
-                    _web.Margin = m;
-                    await Task.Delay(700);
+                    // 15254 首帧不合成：微动布局无效，改用 Visibility 切换——
+                    // 让系统走一遍"移除/重建视觉树"，等效切后台回来的强制重绘
+                    _web.Visibility = Visibility.Collapsed;
+                    await Task.Delay(90);
+                    _web.Visibility = Visibility.Visible;
+                    Services.Trace.Log("text repaint cycle 1");
+                    await Task.Delay(800);
                     await _web.InvokeScriptAsync("eval", new[] { "__nudge&&__nudge();" });
+                    _web.Visibility = Visibility.Collapsed;
+                    await Task.Delay(90);
+                    _web.Visibility = Visibility.Visible;
+                    Services.Trace.Log("text repaint cycle 2");
                 }
                 catch { }
             };
@@ -118,6 +123,8 @@ namespace ReaderApp
             {
                 if (e.PointerDeviceType == Windows.Devices.Input.PointerDeviceType.Mouse) return;
                 var p = e.GetPosition(_web);
+                Services.Trace.Log("xaml tap " + (int)p.X + "," + (int)p.Y);
+                CancelJsLongPress();
                 HandleZoneTap(p.X, p.Y);
             };
             _web.RightTapped += (s, e) => { e.Handled = true; TryShowMenu(e.GetPosition(_web)); };
@@ -391,6 +398,12 @@ namespace ReaderApp
         private async Task TurnPageAsync(int dir)
         {
             try { await _web.InvokeScriptAsync("eval", new[] { "__go(" + dir + ")" }); }
+            catch { }
+        }
+
+        private async void CancelJsLongPress()
+        {
+            try { await _web.InvokeScriptAsync("eval", new[] { "if(__lp){clearTimeout(__lp);__lp=null;}" }); }
             catch { }
         }
 
@@ -704,7 +717,15 @@ namespace ReaderApp
                 "if(__lp){clearTimeout(__lp);__lp=null;}if(__mf)return;" +
                 "if(e.pointerType==='mouse'&&!__mv){__nt('tap:'+e.clientX+':'+e.clientY);}});" +
                 "document.addEventListener('pointercancel',function(){__pd=false;if(__lp){clearTimeout(__lp);__lp=null;}});" +
+                // 15254 内核 pointerup 对触控可能丢失：touchend/mouseup 一律先掐长按计时；
+                // click（触控点按必触发）兜底补报 tap，C# 400ms 去重防双触发
+                "document.addEventListener('touchend',function(){if(__lp){clearTimeout(__lp);__lp=null;}},true);" +
+                "document.addEventListener('touchcancel',function(){__pd=false;if(__lp){clearTimeout(__lp);__lp=null;}},true);" +
+                "document.addEventListener('mouseup',function(){if(__lp){clearTimeout(__lp);__lp=null;}},true);" +
+                "document.addEventListener('click',function(e){if(__lp){clearTimeout(__lp);__lp=null;}" +
+                "if(!__mf&&!__mv){__nt('tap:'+e.clientX+':'+e.clientY);}},true);" +
                 "document.addEventListener('contextmenu',function(e){e.preventDefault();" +
+                "__mf=true;if(__lp){clearTimeout(__lp);__lp=null;}" +
                 "__nt('menu:'+e.clientX+':'+e.clientY);});" +
                 "</script>";
             // 关键：15254 的 WebView 默认按 1024px 虚拟视口排版再整体缩放，
