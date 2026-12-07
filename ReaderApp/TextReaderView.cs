@@ -141,6 +141,7 @@ namespace ReaderApp
             {
                 if (e.Pointer.PointerDeviceType == Windows.Devices.Input.PointerDeviceType.Mouse) return;
                 _touchDown = true;
+                _touchSeen = true;
                 _touchStart = e.GetCurrentPoint(_web).Position;
                 _touchTime = DateTime.Now;
             };
@@ -430,20 +431,36 @@ namespace ReaderApp
             catch (Exception ex) { Services.Trace.Log("menu EXCEPTION " + ex); }
         }
 
-        // 15254 上触控"抬起"信号晚于 600ms 长按计时：JS 报来的菜单先挂起 350ms，
-        // 期间收到任何点按信号即判定为单击并取消；真长按由 XAML Holding 即时弹出，不受影响
+        // 点按优先判定：菜单消息到达时，若最近 800ms 内发生过点按（或手指已抬起），
+        // 一律判定为单击并丢弃；短暂挂起只为等待可能晚到的点按信号，弹出前再复查一次。
+        // 真长按期间不存在点按，菜单正常放行；XAML Holding/RightTapped 通道不受影响。
         private DispatcherTimer _jsMenuTimer;
         private Windows.Foundation.Point _jsMenuPos;
 
+        private bool _touchSeen; // 是否见过 XAML 按下事件（没见过就不能用"已抬起"否决）
+
+        private bool TapRecently()
+        {
+            if ((DateTime.Now - _lastTapAt).TotalMilliseconds < 800) return true;
+            if (_touchSeen && !_touchDown) return true;
+            return false;
+        }
+
         private void ScheduleJsMenu(Windows.Foundation.Point pos)
         {
+            if (TapRecently())
+            {
+                Services.Trace.Log("js menu dropped (tap priority)");
+                return;
+            }
             _jsMenuPos = pos;
             if (_jsMenuTimer == null)
             {
-                _jsMenuTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+                _jsMenuTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
                 _jsMenuTimer.Tick += (s, e) =>
                 {
                     _jsMenuTimer.Stop();
+                    if (TapRecently()) { Services.Trace.Log("js menu dropped at fire (tap priority)"); return; }
                     Services.Trace.Log("js menu fired");
                     TryShowMenu(_jsMenuPos);
                 };
@@ -743,7 +760,9 @@ namespace ReaderApp
                 "document.addEventListener('pointerdown',function(e){__pd=true;" +
                 "__tx=e.clientX;__ty=e.clientY;__mv=false;__mf=false;__nt('act:1');" +
                 "if(e.pointerType!=='mouse'){" +
-                "__lp=setTimeout(function(){__lp=null;__mf=true;__nt('menu:'+__tx+':'+__ty);},600);}});" +
+                "__lp=setTimeout(function(){__lp=null;" +
+                // 触发瞬间自检：手指已抬起/移动过 → 不是长按，绝不发菜单
+                "if(!__pd||__mv)return;__mf=true;__nt('menu:'+__tx+':'+__ty);},600);}});" +
                 "document.addEventListener('pointermove',function(e){" +
                 "if(e.pointerType==='mouse'&&(e.clientY<12||e.clientY>window.innerHeight-12))__nt('hov:1');" +
                 "if(!__pd)return;" +
@@ -755,9 +774,9 @@ namespace ReaderApp
                 "document.addEventListener('pointercancel',function(){__pd=false;if(__lp){clearTimeout(__lp);__lp=null;}});" +
                 // 15254 内核 pointerup 对触控可能丢失：touchend/mouseup 一律先掐长按计时；
                 // click（触控点按必触发）兜底补报 tap，C# 400ms 去重防双触发
-                "document.addEventListener('touchend',function(){if(__lp){clearTimeout(__lp);__lp=null;}},true);" +
+                "document.addEventListener('touchend',function(){__pd=false;if(__lp){clearTimeout(__lp);__lp=null;}},true);" +
                 "document.addEventListener('touchcancel',function(){__pd=false;if(__lp){clearTimeout(__lp);__lp=null;}},true);" +
-                "document.addEventListener('mouseup',function(){if(__lp){clearTimeout(__lp);__lp=null;}},true);" +
+                "document.addEventListener('mouseup',function(){__pd=false;if(__lp){clearTimeout(__lp);__lp=null;}},true);" +
                 "document.addEventListener('click',function(e){if(__lp){clearTimeout(__lp);__lp=null;}" +
                 "if(!__mf&&!__mv){__nt('tap:'+e.clientX+':'+e.clientY);}},true);" +
                 "document.addEventListener('contextmenu',function(e){e.preventDefault();" +
