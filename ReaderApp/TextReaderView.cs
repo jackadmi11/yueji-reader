@@ -84,12 +84,26 @@ namespace ReaderApp
             top.Children.Add(_tocBtn);
 
             _aaBtn = new Button { Content = "字号", Margin = new Thickness(0, 0, 4, 0) };
-            _aaBtn.Click += async (s, e) =>
+            _aaBtn.Click += (s, e) =>
             {
-                _font = _font >= 40 ? 14 : _font + 2;
-                _aaBtn.Content = "字号" + _font;
-                if (_book != null) { _book.FontSizeOverride = _font; await LibraryService.SaveAsync(_books); }
-                await ShowChapterAsync(_index);
+                var slider = new Slider { Minimum = 14, Maximum = 40, StepFrequency = 1, Value = _font, Width = 240 };
+                var valText = new TextBlock { Text = _font + " px", HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 0) };
+                slider.ValueChanged += (ss, ev) => { valText.Text = (int)ev.NewValue + " px"; };
+                var sp = new StackPanel { Padding = new Thickness(12) };
+                sp.Children.Add(new TextBlock { Text = "字号（松开后生效）", FontSize = 12, Opacity = 0.7 });
+                sp.Children.Add(slider);
+                sp.Children.Add(valText);
+                var fly = new Flyout { Content = sp };
+                fly.Closed += async (ss, ev) =>
+                {
+                    int v = (int)slider.Value;
+                    if (v == _font) return;
+                    _font = v;
+                    _aaBtn.Content = "字号" + _font;
+                    if (_book != null) { _book.FontSizeOverride = _font; await LibraryService.SaveAsync(_books); }
+                    await ShowChapterAsync(_index);
+                };
+                fly.ShowAt(_aaBtn);
             };
             Grid.SetColumn(_aaBtn, 3);
             top.Children.Add(_aaBtn);
@@ -388,24 +402,32 @@ namespace ReaderApp
             string style = "<style>html,body{margin:0;padding:0;background:" + bg + ";color:" + fg +
                 ";font-size:" + _font + "px;line-height:" + _line.ToString(System.Globalization.CultureInfo.InvariantCulture) +
                 ";word-wrap:break-word;overflow:hidden;height:100%;}" +
-                "#ct{box-sizing:border-box;height:100vh;padding:14px 16px;column-width:100vw;column-gap:0;column-fill:auto;}" +
-                "p{margin:0 0 0.8em 0;}img{max-width:100%;height:auto;}</style>";
+                "#ct{box-sizing:border-box;height:100vh;padding:14px 16px;column-gap:0;column-fill:auto;}" +
+                "p{margin:0 0 0.8em 0;}" +
+                "img{display:block;max-width:100%;max-height:92vh;height:auto;margin:0 auto 0.8em;break-inside:avoid;}</style>";
             string script = "<script>" +
-                "var __p=0,__n=1;" +
+                "var __p=0,__n=1,__s=0;" +
                 "function __w(){var c=document.getElementById('ct');if(!c)return;" +
-                "__n=Math.max(1,Math.round(c.scrollWidth/window.innerWidth));" +
+                "var cs=window.getComputedStyle(c);" +
+                "__s=c.clientWidth-parseFloat(cs.paddingLeft)-parseFloat(cs.paddingRight);" +
+                "if(__s<50)__s=50;" +
+                "c.style.columnWidth=__s+'px';" +
+                "__n=Math.max(1,Math.round(c.scrollWidth/__s));" +
+                "if(__p>=__n)__p=__n-1;" +
+                "c.style.transform='translateX('+(-__p*__s)+'px)';" +
                 "window.external.notify('pg:'+__p+':'+__n);}" +
                 "function __go(d){var c=document.getElementById('ct');if(!c)return;" +
                 "var t=__p+d;if(t<0){window.external.notify('edge:-1');return;}" +
                 "if(t>=__n){window.external.notify('edge:1');return;}" +
                 "__p=t;c.style.transition='transform .22s ease-out';" +
-                "c.style.transform='translateX('+(-__p*100)+'vw)';" +
+                "c.style.transform='translateX('+(-__p*__s)+'px)';" +
                 "window.external.notify('pg:'+__p+':'+__n);}" +
                 "function __init(){var b=document.body;if(!b)return;" +
                 "if(!document.getElementById('ct')){var c=document.createElement('div');c.id='ct';" +
                 "while(b.firstChild){c.appendChild(b.firstChild);}b.appendChild(c);}" +
                 "__w();}" +
                 "window.addEventListener('load',function(){setTimeout(__init,50);});" +
+                "window.addEventListener('resize',function(){__w();});" +
                 "setTimeout(__init,300);" +
                 "</script>";
             style += script;
