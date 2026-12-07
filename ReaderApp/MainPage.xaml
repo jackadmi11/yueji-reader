@@ -47,6 +47,8 @@
                     Padding="10,3" FontSize="12" Background="#FF23232E" Foreground="#FFB9C4D6"/>
             <Button x:Name="StatsButton" Content="统计" Click="StatsButton_Click" Margin="6,0,0,0"
                     Padding="10,3" FontSize="12" Background="#FF23232E" Foreground="#FFB9C4D6"/>
+            <Button x:Name="SettingsButton" Content="设置" Click="SettingsButton_Click" Margin="6,0,0,0"
+                    Padding="10,3" FontSize="12" Background="#FF23232E" Foreground="#FFB9C4D6"/>
         </StackPanel>
 
         <TextBlock x:Name="EmptyHint" Grid.Row="3" Text="书架空空如也&#10;点右上“导入书籍”选择 CBZ / ZIP / PDF / EPUB / TXT / MOBI"

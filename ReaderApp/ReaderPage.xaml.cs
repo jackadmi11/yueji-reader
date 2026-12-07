@@ -41,6 +41,7 @@ namespace ReaderApp
         private Button _prev;
         private Button _next;
         private Button _modeBtn;
+        private Button _bgBtn;
 
         public Grid Root { get; private set; }
         public Action BackRequested { get; set; }
@@ -67,12 +68,19 @@ namespace ReaderApp
         private static readonly string[] ImageThemeNames = { "深", "黑", "纸" };
         private int _imgTheme;
 
+        private AppSettings _settings;
+        private bool _rtl;
+
+        private void ApplyDirection()
+        {
+            if (_book == null) return;
+            _rtl = (_book.Direction ?? (_settings != null ? _settings.Direction : "ltr")) == "rtl";
+            _slider.FlowDirection = _rtl ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+        }
+
         private void BuildUi()
         {
             var root = new Grid();
-            object tv;
-            if (Windows.Storage.ApplicationData.Current.LocalSettings.Values.TryGetValue("imgTheme", out tv) && tv is int)
-                _imgTheme = (int)tv % ImageThemes.Length;
             root.Background = new SolidColorBrush(Color.FromArgb(255, ImageThemes[_imgTheme][0], ImageThemes[_imgTheme][1], ImageThemes[_imgTheme][2]));
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -113,16 +121,16 @@ namespace ReaderApp
             Grid.SetColumn(bmBtn, 3);
             top.Children.Add(bmBtn);
 
-            var bgBtn = new Button { Content = ImageThemeNames[_imgTheme], Margin = new Thickness(0, 0, 8, 0) };
-            bgBtn.Click += (s, e) =>
+            _bgBtn = new Button { Content = ImageThemeNames[_imgTheme], Margin = new Thickness(0, 0, 8, 0) };
+            _bgBtn.Click += (s, e) =>
             {
                 _imgTheme = (_imgTheme + 1) % ImageThemes.Length;
-                bgBtn.Content = ImageThemeNames[_imgTheme];
+                _bgBtn.Content = ImageThemeNames[_imgTheme];
                 Root.Background = new SolidColorBrush(Color.FromArgb(255, ImageThemes[_imgTheme][0], ImageThemes[_imgTheme][1], ImageThemes[_imgTheme][2]));
-                Windows.Storage.ApplicationData.Current.LocalSettings.Values["imgTheme"] = _imgTheme;
+                if (_book != null) { _book.ImgThemeOverride = _imgTheme + 1; _ = LibraryService.SaveAsync(_books); }
             };
-            Grid.SetColumn(bgBtn, 4);
-            top.Children.Add(bgBtn);
+            Grid.SetColumn(_bgBtn, 4);
+            top.Children.Add(_bgBtn);
 
             _pageText = new TextBlock { FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Foreground = new SolidColorBrush(Colors.White) };
             Grid.SetColumn(_pageText, 5);
@@ -226,12 +234,17 @@ namespace ReaderApp
                 if (!_ptrDown) return;
                 _ptrDown = false;
                 if (_book == null || _stripMode) return;
+                if (_settings != null && !_settings.SwipeEnabled) return;
                 if (_scroll.ZoomFactor > 1.05f) return; // 放大后拖动查看，不翻页
                 var p = e.GetCurrentPoint(sv).Position;
                 double dx = p.X - _ptrStart.X, dy = p.Y - _ptrStart.Y;
                 double ms = (DateTime.Now - _ptrTime).TotalMilliseconds;
                 if (ms < 800 && Math.Abs(dx) > 80 && Math.Abs(dx) > Math.Abs(dy) * 1.5)
-                    _ = ShowPageAsync(_index + (dx < 0 ? 1 : -1));
+                {
+                    int dir = dx < 0 ? 1 : -1;
+                    if (_rtl) dir = -dir;
+                    _ = ShowPageAsync(_index + dir);
+                }
             };
             sv.PointerCanceled += (s, e) => { _ptrDown = false; };
         }
@@ -249,12 +262,22 @@ namespace ReaderApp
             next.Click += async (s, e) => await ShowPageAsync(_index + 1);
             var zoom = new Windows.UI.Xaml.Controls.MenuFlyoutItem { Text = _scroll.ZoomFactor > 1.05f ? "还原缩放" : "放大 2.5 倍" };
             zoom.Click += (s, e) => ToggleZoom();
+            var dirItem = new Windows.UI.Xaml.Controls.MenuFlyoutItem { Text = _rtl ? "方向：右开→左开" : "方向：左开→右开" };
+            dirItem.Click += async (s, e) =>
+            {
+                if (_book == null) return;
+                _book.Direction = _rtl ? "ltr" : "rtl";
+                ApplyDirection();
+                await LibraryService.SaveAsync(_books);
+                _titleText.Text = _rtl ? "已切换：右开（日漫）" : "已切换：左开";
+            };
             menu.Items.Add(bm);
             menu.Items.Add(note);
             menu.Items.Add(new Windows.UI.Xaml.Controls.MenuFlyoutSeparator());
             menu.Items.Add(prev);
             menu.Items.Add(next);
             menu.Items.Add(zoom);
+            menu.Items.Add(dirItem);
             menu.ShowAt(sv, pos);
         }
 
@@ -295,8 +318,8 @@ namespace ReaderApp
             var pos = e.GetPosition(sv);
             double w = sv.ActualWidth;
             if (w <= 0) return;
-            if (pos.X < w * 0.35) _ = ShowPageAsync(_index - 1);
-            else if (pos.X > w * 0.65) _ = ShowPageAsync(_index + 1);
+            if (pos.X < w * 0.35) _ = ShowPageAsync(_index + (_rtl ? 1 : -1));
+            else if (pos.X > w * 0.65) _ = ShowPageAsync(_index + (_rtl ? -1 : 1));
             else ToggleZoom();
         }
 
@@ -534,6 +557,11 @@ namespace ReaderApp
                 _book = LibraryService.Find(_books, bookId);
                 if (_book == null) { if (BackRequested != null) BackRequested(); return; }
 
+                _settings = await SettingsService.LoadAsync();
+                _imgTheme = _book.ImgThemeOverride > 0 ? (_book.ImgThemeOverride - 1) % ImageThemes.Length : _settings.ImgTheme % ImageThemes.Length;
+                Root.Background = new SolidColorBrush(Color.FromArgb(255, ImageThemes[_imgTheme][0], ImageThemes[_imgTheme][1], ImageThemes[_imgTheme][2]));
+                ApplyDirection();
+                if (_bgBtn != null) _bgBtn.Content = ImageThemeNames[_imgTheme];
                 _titleText.Text = _book.Title;
                 var file = await LibraryService.ResolveFileAsync(_book);
                 Trace.Log("file resolved kind=" + Kind);

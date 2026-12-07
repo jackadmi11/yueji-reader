@@ -174,15 +174,26 @@ namespace ReaderApp
             var seriesBox = new TextBox { Header = "系列", Margin = new Thickness(0, 8, 0, 0) };
             var tagsBox = new TextBox { Header = "标签（逗号分隔）", Margin = new Thickness(0, 8, 0, 0) };
             var modeBox = new ComboBox { Header = "阅读方式", Margin = new Thickness(0, 8, 0, 0), ItemsSource = new List<string> { "自动", "文本", "漫画" } };
+            var dirBox = new ComboBox { Header = "翻页方向", Margin = new Thickness(0, 8, 0, 0), ItemsSource = new List<string> { "跟随全局", "左开（左→右）", "右开（右→左，日漫）" } };
+            var fontBox = new ComboBox { Header = "字号", Margin = new Thickness(0, 8, 0, 0), ItemsSource = new List<string> { "跟随全局", "14", "16", "18", "20", "22", "24", "26" } };
+            var textThemeBox = new ComboBox { Header = "文本主题", Margin = new Thickness(0, 8, 0, 0), ItemsSource = new List<string> { "跟随全局", "纸色", "夜间", "白", "绿" } };
+            var imgThemeBox = new ComboBox { Header = "漫画底色", Margin = new Thickness(0, 8, 0, 0), ItemsSource = new List<string> { "跟随全局", "深", "黑", "纸" } };
             var panel = new StackPanel();
             ListView list = null;
+            Action<Book> loadBook = b =>
+            {
+                seriesBox.Text = b.Series ?? ""; tagsBox.Text = b.Tags ?? "";
+                modeBox.SelectedIndex = b.ModeOverride == "text" ? 1 : (b.ModeOverride == "comic" ? 2 : 0);
+                dirBox.SelectedIndex = b.Direction == "ltr" ? 1 : (b.Direction == "rtl" ? 2 : 0);
+                fontBox.SelectedIndex = b.FontSizeOverride > 0 ? Math.Max(1, Math.Min(7, (b.FontSizeOverride - 14) / 2 + 1)) : 0;
+                textThemeBox.SelectedIndex = b.TextThemeOverride;
+                imgThemeBox.SelectedIndex = b.ImgThemeOverride;
+            };
 
             if (preselect != null)
             {
                 // 单本书专属编辑：无列表，只编辑这一本
-                seriesBox.Text = preselect.Series ?? "";
-                tagsBox.Text = preselect.Tags ?? "";
-                modeBox.SelectedIndex = preselect.ModeOverride == "text" ? 1 : (preselect.ModeOverride == "comic" ? 2 : 0);
+                loadBook(preselect);
                 panel.Children.Add(new TextBlock { Text = preselect.Title, TextWrapping = TextWrapping.Wrap, FontWeight = Windows.UI.Text.FontWeights.SemiBold });
             }
             else
@@ -197,18 +208,19 @@ namespace ReaderApp
                 list.SelectionChanged += (s, ev) =>
                 {
                     var b = list.SelectedItem as Book;
-                    if (b != null)
-                    {
-                        seriesBox.Text = b.Series ?? ""; tagsBox.Text = b.Tags ?? "";
-                        modeBox.SelectedIndex = b.ModeOverride == "text" ? 1 : (b.ModeOverride == "comic" ? 2 : 0);
-                    }
+                    if (b != null) loadBook(b);
                 };
-                panel.Children.Add(new TextBlock { Text = "选择书籍后编辑系列/标签/阅读方式，点保存生效\n删除请在书架长按或右键该书" });
+                panel.Children.Add(new TextBlock { Text = "选择书籍后编辑，点保存生效\n删除请在书架长按或右键该书" });
                 panel.Children.Add(list);
             }
             panel.Children.Add(seriesBox);
             panel.Children.Add(tagsBox);
             panel.Children.Add(modeBox);
+            panel.Children.Add(new TextBlock { Text = "本书专属设置（跟随全局=用设置页的默认值）", Margin = new Thickness(0, 12, 0, 0), Opacity = 0.7 });
+            panel.Children.Add(dirBox);
+            panel.Children.Add(fontBox);
+            panel.Children.Add(textThemeBox);
+            panel.Children.Add(imgThemeBox);
             var dlg = new ContentDialog
             {
                 Title = preselect != null ? "编辑信息" : "书库管理",
@@ -224,9 +236,48 @@ namespace ReaderApp
                     b.Series = seriesBox.Text.Trim();
                     b.Tags = tagsBox.Text.Trim();
                     b.ModeOverride = modeBox.SelectedIndex == 1 ? "text" : (modeBox.SelectedIndex == 2 ? "comic" : null);
+                    b.Direction = dirBox.SelectedIndex == 1 ? "ltr" : (dirBox.SelectedIndex == 2 ? "rtl" : null);
+                    b.FontSizeOverride = fontBox.SelectedIndex > 0 ? 14 + (fontBox.SelectedIndex - 1) * 2 : 0;
+                    b.TextThemeOverride = textThemeBox.SelectedIndex;
+                    b.ImgThemeOverride = imgThemeBox.SelectedIndex;
                     await LibraryService.SaveAsync(_books);
                     await ReloadAsync();
                 }
+            };
+            await dlg.ShowAsync();
+        }
+
+        private async void SettingsButton_Click(object sender, RoutedEventArgs e)
+        {
+            var s = await Services.SettingsService.LoadAsync();
+            var dirBox = new ComboBox { Header = "翻页方向（日本漫画选右开）", ItemsSource = new List<string> { "左开（左→右）", "右开（右→左，日漫）" }, SelectedIndex = s.Direction == "rtl" ? 1 : 0, Margin = new Thickness(0, 8, 0, 0) };
+            var swipeBox = new ComboBox { Header = "滑动翻页", ItemsSource = new List<string> { "开", "关" }, SelectedIndex = s.SwipeEnabled ? 0 : 1, Margin = new Thickness(0, 8, 0, 0) };
+            var fontBox = new ComboBox { Header = "默认字号", ItemsSource = new List<string> { "14", "16", "18", "20", "22", "24", "26" }, Margin = new Thickness(0, 8, 0, 0) };
+            fontBox.SelectedIndex = Math.Max(0, Math.Min(6, (s.FontSize - 14) / 2));
+            var textThemeBox = new ComboBox { Header = "文本默认主题", ItemsSource = new List<string> { "纸色", "夜间", "白", "绿" }, SelectedIndex = s.TextTheme % 4, Margin = new Thickness(0, 8, 0, 0) };
+            var imgThemeBox = new ComboBox { Header = "漫画默认底色", ItemsSource = new List<string> { "深", "黑", "纸" }, SelectedIndex = s.ImgTheme % 3, Margin = new Thickness(0, 8, 0, 0) };
+            var panel = new StackPanel();
+            panel.Children.Add(new TextBlock { Text = "全局默认；每本书可在书架长按/右键→编辑信息里单独覆盖", TextWrapping = TextWrapping.Wrap, Opacity = 0.7 });
+            panel.Children.Add(dirBox);
+            panel.Children.Add(swipeBox);
+            panel.Children.Add(fontBox);
+            panel.Children.Add(textThemeBox);
+            panel.Children.Add(imgThemeBox);
+            var dlg = new ContentDialog
+            {
+                Title = "设置",
+                Content = new ScrollViewer { Content = panel, MaxHeight = 420 },
+                PrimaryButtonText = "保存",
+                SecondaryButtonText = "关闭"
+            };
+            dlg.PrimaryButtonClick += async (ss, ev) =>
+            {
+                s.Direction = dirBox.SelectedIndex == 1 ? "rtl" : "ltr";
+                s.SwipeEnabled = swipeBox.SelectedIndex == 0;
+                s.FontSize = 14 + fontBox.SelectedIndex * 2;
+                s.TextTheme = textThemeBox.SelectedIndex;
+                s.ImgTheme = imgThemeBox.SelectedIndex;
+                await Services.SettingsService.SaveAsync(s);
             };
             await dlg.ShowAsync();
         }

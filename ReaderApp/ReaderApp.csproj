@@ -61,6 +61,7 @@
     <Compile Include="Services\Trace.cs" />
     <Compile Include="Services\WebPHelper.cs" />
     <Compile Include="Services\StatsService.cs" />
+    <Compile Include="Services\SettingsService.cs" />
     <Compile Include="Services\EpubSource.cs" />
     <Compile Include="Services\TxtSource.cs" />
     <Compile Include="Services\MobiSource.cs" />

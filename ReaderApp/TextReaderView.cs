@@ -84,7 +84,13 @@ namespace ReaderApp
             top.Children.Add(_tocBtn);
 
             _aaBtn = new Button { Content = "字号", Margin = new Thickness(0, 0, 4, 0) };
-            _aaBtn.Click += async (s, e) => { _font = _font >= 26 ? 14 : _font + 2; await ShowChapterAsync(_index); };
+            _aaBtn.Click += async (s, e) =>
+            {
+                _font = _font >= 26 ? 14 : _font + 2;
+                _aaBtn.Content = "字号" + _font;
+                if (_book != null) { _book.FontSizeOverride = _font; await LibraryService.SaveAsync(_books); }
+                await ShowChapterAsync(_index);
+            };
             Grid.SetColumn(_aaBtn, 3);
             top.Children.Add(_aaBtn);
 
@@ -93,7 +99,7 @@ namespace ReaderApp
             {
                 _theme = (_theme + 1) % TextThemes.Length;
                 _themeBtn.Content = TextThemeNames[_theme];
-                Windows.Storage.ApplicationData.Current.LocalSettings.Values["textTheme"] = _theme;
+                if (_book != null) { _book.TextThemeOverride = _theme + 1; await LibraryService.SaveAsync(_books); }
                 await ShowChapterAsync(_index);
             };
             Grid.SetColumn(_themeBtn, 4);
@@ -191,16 +197,16 @@ namespace ReaderApp
                 _books = await LibraryService.LoadAsync();
                 _book = LibraryService.Find(_books, bookId);
                 if (_book == null) { if (BackRequested != null) BackRequested(); return; }
+                var settings = await SettingsService.LoadAsync();
+                _font = _book.FontSizeOverride > 0 ? _book.FontSizeOverride : settings.FontSize;
+                _theme = _book.TextThemeOverride > 0 ? (_book.TextThemeOverride - 1) % TextThemes.Length : settings.TextTheme % TextThemes.Length;
+                _themeBtn.Content = TextThemeNames[_theme];
+                _aaBtn.Content = "字号" + _font;
                 _titleText.Text = _book.Title;
                 var file = await LibraryService.ResolveFileAsync(_book);
                 if (_book.Kind == "epub") _epub = await EpubSource.OpenAsync(file);
                 else if (_book.Kind == "mobi") _mobi = await MobiSource.OpenAsync(file);
                 else _txt = await TxtSource.OpenAsync(file);
-
-                object themeVal;
-                if (Windows.Storage.ApplicationData.Current.LocalSettings.Values.TryGetValue("textTheme", out themeVal) && themeVal is int)
-                    _theme = (int)themeVal % TextThemes.Length;
-                _themeBtn.Content = TextThemeNames[_theme];
 
                 var chapters = _epub != null ? _epub.Chapters : (_mobi != null ? _mobi.Chapters : _txt.Chapters);
                 _navSync = true;
