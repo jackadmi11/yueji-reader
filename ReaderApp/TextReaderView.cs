@@ -38,7 +38,7 @@ namespace ReaderApp
         private TextBlock _pageText;
         private WebView _web;
         private Slider _slider;
-        private Button _prev, _next, _tocBtn, _aaBtn, _themeBtn;
+        private Button _prev, _next;
         private ListView _tocList;
 
         public Grid Root { get; private set; }
@@ -54,8 +54,9 @@ namespace ReaderApp
             var root = new Grid();
             root.Background = new SolidColorBrush(Color.FromArgb(255, 16, 16, 20));
 
+            // 顶栏只留：返回 / 标题 / 设置 / 页码；其余功能全部收进每本书的设置面板
             var top = new Grid { Padding = new Thickness(8, 6, 8, 6), Background = new SolidColorBrush(Color.FromArgb(200, 16, 16, 22)), VerticalAlignment = VerticalAlignment.Top };
-            for (int i = 0; i < 8; i++)
+            for (int i = 0; i < 4; i++)
                 top.ColumnDefinitions.Add(new ColumnDefinition { Width = i == 1 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
 
             var back = new Button { Content = "← 书架" };
@@ -75,65 +76,13 @@ namespace ReaderApp
             Grid.SetColumn(_titleText, 1);
             top.Children.Add(_titleText);
 
-            _tocBtn = new Button { Content = "目录", Margin = new Thickness(0, 0, 4, 0) };
-            _tocBtn.Click += (s, e) => { _tocList.Visibility = _tocList.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible; };
-            Grid.SetColumn(_tocBtn, 2);
-            top.Children.Add(_tocBtn);
-
-            _aaBtn = new Button { Content = "字号", Margin = new Thickness(0, 0, 4, 0) };
-            _aaBtn.Click += (s, e) =>
-            {
-                var slider = new Slider { Minimum = 14, Maximum = 40, StepFrequency = 1, Value = _font, Width = 240 };
-                var valText = new TextBlock { Text = _font + " px", HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 0) };
-                slider.ValueChanged += (ss, ev) => { valText.Text = (int)ev.NewValue + " px"; };
-                var sp = new StackPanel { Padding = new Thickness(12) };
-                sp.Children.Add(new TextBlock { Text = "字号（松开后生效）", FontSize = 12, Opacity = 0.7 });
-                sp.Children.Add(slider);
-                sp.Children.Add(valText);
-                var fly = new Flyout { Content = sp };
-                fly.Closed += async (ss, ev) =>
-                {
-                    int v = (int)slider.Value;
-                    if (v == _font) return;
-                    _font = v;
-                    _aaBtn.Content = "字号" + _font;
-                    if (_book != null) { _book.FontSizeOverride = _font; await LibraryService.SaveAsync(_books); }
-                    await ShowChapterAsync(_index, true);
-                };
-                fly.ShowAt(_aaBtn);
-            };
-            Grid.SetColumn(_aaBtn, 3);
-            top.Children.Add(_aaBtn);
-
-            _themeBtn = new Button { Content = "纸色", Margin = new Thickness(0, 0, 4, 0) };
-            _themeBtn.Click += async (s, e) =>
-            {
-                _theme = (_theme + 1) % TextThemes.Length;
-                _themeBtn.Content = TextThemeNames[_theme];
-                if (_book != null) { _book.TextThemeOverride = _theme + 1; await LibraryService.SaveAsync(_books); }
-                await ShowChapterAsync(_index, true);
-            };
-            Grid.SetColumn(_themeBtn, 4);
-            top.Children.Add(_themeBtn);
-
-            _layoutBtn = new Button { Content = "滚动", Margin = new Thickness(0, 0, 4, 0) };
-            _layoutBtn.Click += async (s, e) =>
-            {
-                _scrollMode = !_scrollMode;
-                _layoutBtn.Content = _scrollMode ? "分页" : "滚动";
-                if (_book != null) { _book.TextLayout = _scrollMode ? "scroll" : "paged"; await LibraryService.SaveAsync(_books); }
-                await ShowChapterAsync(_index, true);
-            };
-            Grid.SetColumn(_layoutBtn, 5);
-            top.Children.Add(_layoutBtn);
-
-            var bmBtn = new Button { Content = "书签", Margin = new Thickness(0, 0, 4, 0) };
-            bmBtn.Click += async (s, e) => await AddBookmarkAsync();
-            Grid.SetColumn(bmBtn, 6);
-            top.Children.Add(bmBtn);
+            var setBtn = new Button { Content = "⚙ 设置", Margin = new Thickness(0, 0, 8, 0) };
+            setBtn.Click += async (s, e) => await OpenBookSettingsAsync();
+            Grid.SetColumn(setBtn, 2);
+            top.Children.Add(setBtn);
 
             _pageText = new TextBlock { FontSize = 13, VerticalAlignment = VerticalAlignment.Center, Foreground = new SolidColorBrush(Colors.White) };
-            Grid.SetColumn(_pageText, 7);
+            Grid.SetColumn(_pageText, 3);
             top.Children.Add(_pageText);
 
             _topBar = top;
@@ -288,11 +237,8 @@ namespace ReaderApp
                 var settings = await SettingsService.LoadAsync();
                 _rtl = (_book.Direction ?? settings.Direction) == "rtl";
                 _scrollMode = _book.TextLayout == "scroll";
-                if (_layoutBtn != null) _layoutBtn.Content = _scrollMode ? "分页" : "滚动";
                 _font = _book.FontSizeOverride > 0 ? _book.FontSizeOverride : settings.FontSize;
                 _theme = _book.TextThemeOverride > 0 ? (_book.TextThemeOverride - 1) % TextThemes.Length : settings.TextTheme % TextThemes.Length;
-                _themeBtn.Content = TextThemeNames[_theme];
-                _aaBtn.Content = "字号" + _font;
                 _titleText.Text = _book.Title;
                 var file = await LibraryService.ResolveFileAsync(_book);
                 if (_book.Kind == "epub") _epub = await EpubSource.OpenAsync(file);
@@ -319,15 +265,80 @@ namespace ReaderApp
         public void Close()
         {
             if (_hideTimer != null) _hideTimer.Stop();
+            CloseBookSettings();
             _ = StatsService.EndSessionAsync();
             if (_epub != null) { _epub.Dispose(); _epub = null; }
             _txt = null;
         }
 
+        private Grid _settingsOverlay;
+
+        private void CloseBookSettings()
+        {
+            if (_settingsOverlay != null && Root != null)
+            {
+                Root.Children.Remove(_settingsOverlay);
+                _settingsOverlay = null;
+            }
+        }
+
+        private async Task OpenBookSettingsAsync()
+        {
+            if (_book == null || _settingsOverlay != null) return;
+            try
+            {
+                var p = new BookSettingsPanel(_book, true);
+                p.Closed += CloseBookSettings;
+                p.FontApplied = async v =>
+                {
+                    if (v == _font) return;
+                    _font = v;
+                    _book.FontSizeOverride = v;
+                    await LibraryService.SaveAsync(_books);
+                    await ShowChapterAsync(_index, true);
+                };
+                p.ThemeApplied = async idx =>
+                {
+                    _theme = idx;
+                    _book.TextThemeOverride = idx + 1;
+                    await LibraryService.SaveAsync(_books);
+                    await ShowChapterAsync(_index, true);
+                };
+                p.ScrollModeChanged = async scroll =>
+                {
+                    _scrollMode = scroll;
+                    _book.TextLayout = scroll ? "scroll" : "paged";
+                    await LibraryService.SaveAsync(_books);
+                    await ShowChapterAsync(_index, true);
+                };
+                p.DirectionChanged = async rtl =>
+                {
+                    _rtl = rtl;
+                    _book.Direction = rtl ? "rtl" : "ltr";
+                    await LibraryService.SaveAsync(_books);
+                };
+                p.SwipeChanged = enabled => Task.FromResult(0);
+                p.TocRequested = () =>
+                {
+                    _tocList.Visibility = Visibility.Visible;
+                    ToggleBars(true);
+                    return Task.FromResult(0);
+                };
+                p.BookmarkRequested = async () => { await AddBookmarkAsync(); };
+                p.NoteRequested = async () => { CloseBookSettings(); await AddNoteAsync(); };
+                p.BarsToggled = () => ToggleBars(!_barsVisible);
+                await p.OpenAsync(_rtl, _scrollMode, false, _barsVisible, false, _font, _theme, 0);
+                _settingsOverlay = p.Root;
+                Canvas.SetZIndex(_settingsOverlay, 30);
+                Root.Children.Add(_settingsOverlay);
+                if (_hideTimer != null) _hideTimer.Stop();
+            }
+            catch (Exception ex) { Services.Trace.Log("booksettings EXCEPTION " + ex.Message); }
+        }
+
         private int _subPage, _subCount = 1;
         private bool _rtl;
         private bool _scrollMode;
-        private Button _layoutBtn;
         private double _restoreFrac = -1;   // 调字号/换主题/切模式后按进度回原位
         private double _scrollFrac;          // 滚动模式当前进度
         private bool _touchDown;

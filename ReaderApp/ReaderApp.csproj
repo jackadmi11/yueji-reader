@@ -67,6 +67,7 @@
     <Compile Include="Services\MobiSource.cs" />
     <Compile Include="Services\Kf8.cs" />
     <Compile Include="TextReaderView.cs" />
+    <Compile Include="BookSettingsPanel.cs" />
     <Compile Include="SettingsView.cs" />
     <Compile Include="ReaderPage.xaml.cs" />
   </ItemGroup>

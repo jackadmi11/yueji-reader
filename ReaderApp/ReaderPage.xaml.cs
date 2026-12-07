@@ -40,8 +40,7 @@ namespace ReaderApp
         private Slider _slider;
         private Button _prev;
         private Button _next;
-        private Button _modeBtn;
-        private Button _bgBtn;
+
 
         public Grid Root { get; private set; }
         public Action BackRequested { get; set; }
@@ -83,11 +82,10 @@ namespace ReaderApp
             var root = new Grid();
             root.Background = new SolidColorBrush(Color.FromArgb(255, ImageThemes[_imgTheme][0], ImageThemes[_imgTheme][1], ImageThemes[_imgTheme][2]));
 
+            // 顶栏只留：返回 / 标题 / 设置 / 页码；其余功能收进每本书的设置面板
             var top = new Grid { Padding = new Thickness(8, 6, 8, 6), Background = new SolidColorBrush(Color.FromArgb(200, 16, 16, 22)), VerticalAlignment = VerticalAlignment.Top };
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -108,29 +106,13 @@ namespace ReaderApp
             Grid.SetColumn(_titleText, 1);
             top.Children.Add(_titleText);
 
-            _modeBtn = new Button { Content = "条漫", Margin = new Thickness(0, 0, 8, 0) };
-            _modeBtn.Click += async (s, e) => await ToggleModeAsync();
-            Grid.SetColumn(_modeBtn, 2);
-            top.Children.Add(_modeBtn);
-
-            var bmBtn = new Button { Content = "书签", Margin = new Thickness(0, 0, 8, 0) };
-            bmBtn.Click += async (s, e) => await AddBookmarkAsync();
-            Grid.SetColumn(bmBtn, 3);
-            top.Children.Add(bmBtn);
-
-            _bgBtn = new Button { Content = ImageThemeNames[_imgTheme], Margin = new Thickness(0, 0, 8, 0) };
-            _bgBtn.Click += (s, e) =>
-            {
-                _imgTheme = (_imgTheme + 1) % ImageThemes.Length;
-                _bgBtn.Content = ImageThemeNames[_imgTheme];
-                Root.Background = new SolidColorBrush(Color.FromArgb(255, ImageThemes[_imgTheme][0], ImageThemes[_imgTheme][1], ImageThemes[_imgTheme][2]));
-                if (_book != null) { _book.ImgThemeOverride = _imgTheme + 1; _ = LibraryService.SaveAsync(_books); }
-            };
-            Grid.SetColumn(_bgBtn, 4);
-            top.Children.Add(_bgBtn);
+            var setBtn = new Button { Content = "⚙ 设置", Margin = new Thickness(0, 0, 8, 0) };
+            setBtn.Click += async (s, e) => await OpenBookSettingsAsync();
+            Grid.SetColumn(setBtn, 2);
+            top.Children.Add(setBtn);
 
             _pageText = new TextBlock { FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Foreground = new SolidColorBrush(Colors.White) };
-            Grid.SetColumn(_pageText, 5);
+            Grid.SetColumn(_pageText, 3);
             top.Children.Add(_pageText);
 
             _topBar = top;
@@ -460,7 +442,6 @@ namespace ReaderApp
         {
             if (_book == null) return;
             _stripMode = !_stripMode;
-            _modeBtn.Content = _stripMode ? "翻页" : "条漫";
             if (_stripMode)
             {
                 _scroll.Visibility = Visibility.Collapsed;
@@ -694,7 +675,6 @@ namespace ReaderApp
                 _imgTheme = _book.ImgThemeOverride > 0 ? (_book.ImgThemeOverride - 1) % ImageThemes.Length : _settings.ImgTheme % ImageThemes.Length;
                 Root.Background = new SolidColorBrush(Color.FromArgb(255, ImageThemes[_imgTheme][0], ImageThemes[_imgTheme][1], ImageThemes[_imgTheme][2]));
                 ApplyDirection();
-                if (_bgBtn != null) _bgBtn.Content = ImageThemeNames[_imgTheme];
                 _titleText.Text = _book.Title;
                 var file = await LibraryService.ResolveFileAsync(_book);
                 Trace.Log("file resolved kind=" + Kind);
@@ -742,9 +722,56 @@ namespace ReaderApp
         {
             _stripSeq++;
             if (_hideTimer != null) _hideTimer.Stop();
+            CloseBookSettings();
             _ = StatsService.EndSessionAsync();
             if (_comic != null) { _comic.Dispose(); _comic = null; }
             _pdf = null;
+        }
+
+        private Grid _settingsOverlay;
+
+        private void CloseBookSettings()
+        {
+            if (_settingsOverlay != null && Root != null)
+            {
+                Root.Children.Remove(_settingsOverlay);
+                _settingsOverlay = null;
+            }
+        }
+
+        private async Task OpenBookSettingsAsync()
+        {
+            if (_book == null || _settingsOverlay != null) return;
+            try
+            {
+                var p = new BookSettingsPanel(_book, false);
+                p.Closed += CloseBookSettings;
+                p.ModeToggled = async () => await ToggleModeAsync();
+                p.ImgThemeApplied = async idx =>
+                {
+                    _imgTheme = idx;
+                    Root.Background = new SolidColorBrush(Color.FromArgb(255, ImageThemes[idx][0], ImageThemes[idx][1], ImageThemes[idx][2]));
+                    _book.ImgThemeOverride = idx + 1;
+                    await LibraryService.SaveAsync(_books);
+                };
+                p.ZoomToggled = () => { ToggleZoom(); return Task.FromResult(0); };
+                p.DirectionChanged = async rtl =>
+                {
+                    _book.Direction = rtl ? "rtl" : "ltr";
+                    ApplyDirection();
+                    await LibraryService.SaveAsync(_books);
+                };
+                p.SwipeChanged = enabled => Task.FromResult(0);
+                p.BookmarkRequested = async () => await AddBookmarkAsync();
+                p.NoteRequested = async () => { CloseBookSettings(); await AddNoteAsync(); };
+                p.BarsToggled = () => ToggleBars(!_barsVisible);
+                await p.OpenAsync(_rtl, false, _stripMode, _barsVisible, _scroll.ZoomFactor > 1.05f, 18, 0, _imgTheme);
+                _settingsOverlay = p.Root;
+                Canvas.SetZIndex(_settingsOverlay, 30);
+                Root.Children.Add(_settingsOverlay);
+                if (_hideTimer != null) _hideTimer.Stop();
+            }
+            catch (Exception ex) { Trace.Log("booksettings EXCEPTION " + ex.Message); }
         }
 
         private async Task AddBookmarkAsync()
