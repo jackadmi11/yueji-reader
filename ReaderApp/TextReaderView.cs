@@ -86,7 +86,7 @@ namespace ReaderApp
             _aaBtn = new Button { Content = "字号", Margin = new Thickness(0, 0, 4, 0) };
             _aaBtn.Click += async (s, e) =>
             {
-                _font = _font >= 26 ? 14 : _font + 2;
+                _font = _font >= 40 ? 14 : _font + 2;
                 _aaBtn.Content = "字号" + _font;
                 if (_book != null) { _book.FontSizeOverride = _font; await LibraryService.SaveAsync(_books); }
                 await ShowChapterAsync(_index);
@@ -118,17 +118,11 @@ namespace ReaderApp
             root.Children.Add(top);
 
             _web = new WebView();
-            _web.NavigationCompleted += async (s, e) =>
-            {
-                try
-                {
-                    var r = await _web.InvokeScriptAsync("eval", new[] { "String(document.documentElement.scrollTop)" });
-                    double off;
-                    if (!string.IsNullOrEmpty(r) && double.TryParse(r, out off) && off > 0)
-                        await _web.InvokeScriptAsync("eval", new[] { "window.scrollTo(0," + off.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")" });
-                }
-                catch { }
-            };
+            _web.ScriptNotify += Web_ScriptNotify;
+            _web.Tapped += Web_Tapped;
+            _web.PointerPressed += (s, e) => { _ptrDown = true; _ptrStart = e.GetCurrentPoint(_web).Position; _ptrTime = DateTime.Now; };
+            _web.PointerReleased += Web_PointerReleased;
+            _web.PointerCanceled += (s, e) => { _ptrDown = false; };
             _web.RightTapped += (s, e) => { e.Handled = true; ShowTextMenu(e.GetPosition(_web)); };
             _web.Holding += (s, e) =>
             {
@@ -165,8 +159,8 @@ namespace ReaderApp
             bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            _prev = new Button { Content = "上一章" };
-            _prev.Click += async (s, e) => await ShowChapterAsync(_index - 1);
+            _prev = new Button { Content = "上一页" };
+            _prev.Click += async (s, e) => await TurnPageAsync(-1);
             Grid.SetColumn(_prev, 0);
             bottom.Children.Add(_prev);
 
@@ -179,8 +173,8 @@ namespace ReaderApp
             Grid.SetColumn(_slider, 1);
             bottom.Children.Add(_slider);
 
-            _next = new Button { Content = "下一章" };
-            _next.Click += async (s, e) => await ShowChapterAsync(_index + 1);
+            _next = new Button { Content = "下一页" };
+            _next.Click += async (s, e) => await TurnPageAsync(1);
             Grid.SetColumn(_next, 2);
             bottom.Children.Add(_next);
 
@@ -198,6 +192,7 @@ namespace ReaderApp
                 _book = LibraryService.Find(_books, bookId);
                 if (_book == null) { if (BackRequested != null) BackRequested(); return; }
                 var settings = await SettingsService.LoadAsync();
+                _rtl = (_book.Direction ?? settings.Direction) == "rtl";
                 _font = _book.FontSizeOverride > 0 ? _book.FontSizeOverride : settings.FontSize;
                 _theme = _book.TextThemeOverride > 0 ? (_book.TextThemeOverride - 1) % TextThemes.Length : settings.TextTheme % TextThemes.Length;
                 _themeBtn.Content = TextThemeNames[_theme];
@@ -232,6 +227,69 @@ namespace ReaderApp
             _txt = null;
         }
 
+        private bool _ptrDown;
+        private Windows.Foundation.Point _ptrStart;
+        private DateTime _ptrTime;
+        private int _subPage, _subCount = 1;
+        private bool _rtl;
+
+        private void Web_Tapped(object sender, Windows.UI.Xaml.Input.TappedRoutedEventArgs e)
+        {
+            var p = e.GetPosition(_web);
+            double w = _web.ActualWidth;
+            if (w <= 0) return;
+            if (p.X < w * 0.3) _ = TurnPageAsync(_rtl ? 1 : -1);
+            else if (p.X > w * 0.7) _ = TurnPageAsync(_rtl ? -1 : 1);
+        }
+
+        private void Web_PointerReleased(object sender, Windows.UI.Xaml.Input.PointerRoutedEventArgs e)
+        {
+            if (!_ptrDown) return;
+            _ptrDown = false;
+            var settings = SettingsService.LoadAsync().Result;
+            if (!settings.SwipeEnabled) return;
+            var p = e.GetCurrentPoint(_web).Position;
+            double dx = p.X - _ptrStart.X, dy = p.Y - _ptrStart.Y;
+            double ms = (DateTime.Now - _ptrTime).TotalMilliseconds;
+            if (ms < 800 && Math.Abs(dx) > 60 && Math.Abs(dx) > Math.Abs(dy) * 1.5)
+            {
+                int dir = dx < 0 ? 1 : -1;
+                if (_rtl) dir = -dir;
+                _ = TurnPageAsync(dir);
+            }
+        }
+
+        private async Task TurnPageAsync(int dir)
+        {
+            try { await _web.InvokeScriptAsync("eval", new[] { "__go(" + dir + ")" }); }
+            catch { }
+        }
+
+        private async void Web_ScriptNotify(object sender, NotifyEventArgs e)
+        {
+            var v = e.Value ?? "";
+            if (v.StartsWith("pg:"))
+            {
+                var parts = v.Split(':');
+                int p, n;
+                if (parts.Length >= 3 && int.TryParse(parts[1], out p) && int.TryParse(parts[2], out n))
+                {
+                    _subPage = p; _subCount = Math.Max(1, n);
+                    int count = _epub != null ? _epub.Chapters.Count : (_mobi != null ? _mobi.Chapters.Count : (_txt != null ? _txt.Chapters.Count : 0));
+                    _pageText.Text = (_index + 1) + "/" + count + " · " + (p + 1) + "/" + _subCount;
+                }
+            }
+            else if (v == "edge:1")
+            {
+                int count = _epub != null ? _epub.Chapters.Count : (_mobi != null ? _mobi.Chapters.Count : (_txt != null ? _txt.Chapters.Count : 0));
+                if (_index < count - 1) await ShowChapterAsync(_index + 1);
+            }
+            else if (v == "edge:-1")
+            {
+                if (_index > 0) await ShowChapterAsync(_index - 1);
+            }
+        }
+
         private void ShowTextMenu(Windows.Foundation.Point pos)
         {
             var menu = new Windows.UI.Xaml.Controls.MenuFlyout();
@@ -240,6 +298,10 @@ namespace ReaderApp
             var note = new Windows.UI.Xaml.Controls.MenuFlyoutItem { Text = "添加标注（笔记）" };
             note.Click += async (s, e) => await AddNoteAsync();
             int count = _epub != null ? _epub.Chapters.Count : (_mobi != null ? _mobi.Chapters.Count : (_txt != null ? _txt.Chapters.Count : 0));
+            var prevP = new Windows.UI.Xaml.Controls.MenuFlyoutItem { Text = "上一页" };
+            prevP.Click += async (s, e) => await TurnPageAsync(-1);
+            var nextP = new Windows.UI.Xaml.Controls.MenuFlyoutItem { Text = "下一页" };
+            nextP.Click += async (s, e) => await TurnPageAsync(1);
             var prev = new Windows.UI.Xaml.Controls.MenuFlyoutItem { Text = "上一章", IsEnabled = _index > 0 };
             prev.Click += async (s, e) => await ShowChapterAsync(_index - 1);
             var next = new Windows.UI.Xaml.Controls.MenuFlyoutItem { Text = "下一章", IsEnabled = _index < count - 1 };
@@ -247,6 +309,8 @@ namespace ReaderApp
             menu.Items.Add(bm);
             menu.Items.Add(note);
             menu.Items.Add(new Windows.UI.Xaml.Controls.MenuFlyoutSeparator());
+            menu.Items.Add(prevP);
+            menu.Items.Add(nextP);
             menu.Items.Add(prev);
             menu.Items.Add(next);
             menu.ShowAt(_web, pos);
@@ -307,6 +371,7 @@ namespace ReaderApp
             int count = _epub != null ? _epub.Chapters.Count : (_mobi != null ? _mobi.Chapters.Count : _txt.Chapters.Count);
             index = Math.Max(0, Math.Min(index, count - 1));
             _index = index;
+            _subPage = 0; _subCount = 1;
 
             _pageText.Text = (index + 1) + "/" + count;
             _navSync = true;
@@ -320,9 +385,30 @@ namespace ReaderApp
                 : (_mobi != null ? _mobi.GetChapterHtml(index) : _txt.GetChapterHtml(index));
             string bg = TextThemes[_theme][0];
             string fg = TextThemes[_theme][1];
-            string style = "<style>html,body{margin:0;padding:16px;background:" + bg + ";color:" + fg +
+            string style = "<style>html,body{margin:0;padding:0;background:" + bg + ";color:" + fg +
                 ";font-size:" + _font + "px;line-height:" + _line.ToString(System.Globalization.CultureInfo.InvariantCulture) +
-                ";word-wrap:break-word;}p{margin:0 0 0.8em 0;}img{max-width:100%;height:auto;}</style>";
+                ";word-wrap:break-word;overflow:hidden;height:100%;}" +
+                "#ct{box-sizing:border-box;height:100vh;padding:14px 16px;column-width:100vw;column-gap:0;column-fill:auto;}" +
+                "p{margin:0 0 0.8em 0;}img{max-width:100%;height:auto;}</style>";
+            string script = "<script>" +
+                "var __p=0,__n=1;" +
+                "function __w(){var c=document.getElementById('ct');if(!c)return;" +
+                "__n=Math.max(1,Math.round(c.scrollWidth/window.innerWidth));" +
+                "window.external.notify('pg:'+__p+':'+__n);}" +
+                "function __go(d){var c=document.getElementById('ct');if(!c)return;" +
+                "var t=__p+d;if(t<0){window.external.notify('edge:-1');return;}" +
+                "if(t>=__n){window.external.notify('edge:1');return;}" +
+                "__p=t;c.style.transition='transform .22s ease-out';" +
+                "c.style.transform='translateX('+(-__p*100)+'vw)';" +
+                "window.external.notify('pg:'+__p+':'+__n);}" +
+                "function __init(){var b=document.body;if(!b)return;" +
+                "if(!document.getElementById('ct')){var c=document.createElement('div');c.id='ct';" +
+                "while(b.firstChild){c.appendChild(b.firstChild);}b.appendChild(c);}" +
+                "__w();}" +
+                "window.addEventListener('load',function(){setTimeout(__init,50);});" +
+                "setTimeout(__init,300);" +
+                "</script>";
+            style += script;
             html = Regex.Replace(html, "<head(\\s[^>]*)?>", m => m.Value + style, RegexOptions.IgnoreCase);
             if (html.IndexOf("<head", StringComparison.OrdinalIgnoreCase) < 0)
             {

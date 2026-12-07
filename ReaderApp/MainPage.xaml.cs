@@ -247,7 +247,7 @@ namespace ReaderApp
             var tagsBox = new TextBox { Header = "标签（逗号分隔）", Margin = new Thickness(0, 8, 0, 0) };
             var modeBox = new ComboBox { Header = "阅读方式", Margin = new Thickness(0, 8, 0, 0), ItemsSource = new List<string> { "自动", "文本", "漫画" } };
             var dirBox = new ComboBox { Header = "翻页方向", Margin = new Thickness(0, 8, 0, 0), ItemsSource = new List<string> { "跟随全局", "左开（左→右）", "右开（右→左，日漫）" } };
-            var fontBox = new ComboBox { Header = "字号", Margin = new Thickness(0, 8, 0, 0), ItemsSource = new List<string> { "跟随全局", "14", "16", "18", "20", "22", "24", "26" } };
+            var fontBox = new ComboBox { Header = "字号", Margin = new Thickness(0, 8, 0, 0), ItemsSource = new List<string> { "跟随全局", "14", "16", "18", "20", "22", "24", "26", "28", "30", "32", "34", "36", "38", "40" } };
             var textThemeBox = new ComboBox { Header = "文本主题", Margin = new Thickness(0, 8, 0, 0), ItemsSource = new List<string> { "跟随全局", "纸色", "夜间", "白", "绿" } };
             var imgThemeBox = new ComboBox { Header = "漫画底色", Margin = new Thickness(0, 8, 0, 0), ItemsSource = new List<string> { "跟随全局", "深", "黑", "纸" } };
             var panel = new StackPanel();
@@ -257,7 +257,7 @@ namespace ReaderApp
                 seriesBox.Text = b.Series ?? ""; tagsBox.Text = b.Tags ?? "";
                 modeBox.SelectedIndex = b.ModeOverride == "text" ? 1 : (b.ModeOverride == "comic" ? 2 : 0);
                 dirBox.SelectedIndex = b.Direction == "ltr" ? 1 : (b.Direction == "rtl" ? 2 : 0);
-                fontBox.SelectedIndex = b.FontSizeOverride > 0 ? Math.Max(1, Math.Min(7, (b.FontSizeOverride - 14) / 2 + 1)) : 0;
+                fontBox.SelectedIndex = b.FontSizeOverride > 0 ? Math.Max(1, Math.Min(14, (b.FontSizeOverride - 14) / 2 + 1)) : 0;
                 textThemeBox.SelectedIndex = b.TextThemeOverride;
                 imgThemeBox.SelectedIndex = b.ImgThemeOverride;
             };

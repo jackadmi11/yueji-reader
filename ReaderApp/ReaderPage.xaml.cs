@@ -143,7 +143,8 @@ namespace ReaderApp
             {
                 Stretch = Stretch.Fill,
                 HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
+                VerticalAlignment = VerticalAlignment.Center,
+                RenderTransform = new TranslateTransform()
             };
 
             _scroll = new ScrollViewer
@@ -211,6 +212,30 @@ namespace ReaderApp
         private bool _ptrDown;
         private Windows.Foundation.Point _ptrStart;
         private DateTime _ptrTime;
+        private bool _dragging;
+        private double _dragDx;
+
+        private TranslateTransform ImgTransform
+        {
+            get { return _image.RenderTransform as TranslateTransform; }
+        }
+
+        private void AnimateX(double from, double to, int ms, Action done = null)
+        {
+            var sb = new Windows.UI.Xaml.Media.Animation.Storyboard();
+            var anim = new Windows.UI.Xaml.Media.Animation.DoubleAnimation
+            {
+                From = from,
+                To = to,
+                Duration = TimeSpan.FromMilliseconds(ms),
+                EasingFunction = new Windows.UI.Xaml.Media.Animation.CubicEase { EasingMode = Windows.UI.Xaml.Media.Animation.EasingMode.EaseOut }
+            };
+            Windows.UI.Xaml.Media.Animation.Storyboard.SetTarget(anim, ImgTransform);
+            Windows.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(anim, "X");
+            sb.Children.Add(anim);
+            if (done != null) sb.Completed += (s, e) => done();
+            sb.Begin();
+        }
 
         private void AttachGestures(ScrollViewer sv)
         {
@@ -226,27 +251,72 @@ namespace ReaderApp
             sv.PointerPressed += (s, e) =>
             {
                 _ptrDown = true;
+                _dragging = false;
+                _dragDx = 0;
                 _ptrStart = e.GetCurrentPoint(sv).Position;
                 _ptrTime = DateTime.Now;
+            };
+            sv.PointerMoved += (s, e) =>
+            {
+                if (!_ptrDown || _book == null || _stripMode) return;
+                if (_scroll.ZoomFactor > 1.05f) return;
+                var p = e.GetCurrentPoint(sv).Position;
+                double dx = p.X - _ptrStart.X, dy = p.Y - _ptrStart.Y;
+                if (!_dragging && Math.Abs(dx) > 12 && Math.Abs(dx) > Math.Abs(dy) * 1.2)
+                    _dragging = true;
+                if (_dragging)
+                {
+                    _dragDx = dx;
+                    var t = ImgTransform;
+                    if (t != null) t.X = dx * 0.9;
+                }
             };
             sv.PointerReleased += (s, e) =>
             {
                 if (!_ptrDown) return;
                 _ptrDown = false;
-                if (_book == null || _stripMode) return;
+                if (_book == null || _stripMode) { _dragging = false; return; }
+                var t = ImgTransform;
+                if (_dragging)
+                {
+                    _dragging = false;
+                    double dx = _dragDx;
+                    bool turn = (_settings == null || _settings.SwipeEnabled) && Math.Abs(dx) > 70;
+                    if (turn)
+                    {
+                        int dir = dx < 0 ? 1 : -1;
+                        if (_rtl) dir = -dir;
+                        double w = sv.ActualWidth;
+                        double from = t != null ? t.X : 0;
+                        AnimateX(from, dx < 0 ? -w : w, 140, () =>
+                        {
+                            if (t != null) t.X = 0;
+                            _ = ShowPageAsync(_index + dir, dx < 0 ? 1 : -1);
+                        });
+                    }
+                    else
+                    {
+                        AnimateX(t != null ? t.X : 0, 0, 160);
+                    }
+                    return;
+                }
                 if (_settings != null && !_settings.SwipeEnabled) return;
                 if (_scroll.ZoomFactor > 1.05f) return; // 放大后拖动查看，不翻页
-                var p = e.GetCurrentPoint(sv).Position;
-                double dx = p.X - _ptrStart.X, dy = p.Y - _ptrStart.Y;
+                var p2 = e.GetCurrentPoint(sv).Position;
+                double ddx = p2.X - _ptrStart.X, ddy = p2.Y - _ptrStart.Y;
                 double ms = (DateTime.Now - _ptrTime).TotalMilliseconds;
-                if (ms < 800 && Math.Abs(dx) > 80 && Math.Abs(dx) > Math.Abs(dy) * 1.5)
+                if (ms < 800 && Math.Abs(ddx) > 80 && Math.Abs(ddx) > Math.Abs(ddy) * 1.5)
                 {
-                    int dir = dx < 0 ? 1 : -1;
+                    int dir = ddx < 0 ? 1 : -1;
                     if (_rtl) dir = -dir;
                     _ = ShowPageAsync(_index + dir);
                 }
             };
-            sv.PointerCanceled += (s, e) => { _ptrDown = false; };
+            sv.PointerCanceled += (s, e) =>
+            {
+                _ptrDown = false;
+                if (_dragging) { _dragging = false; AnimateX(ImgTransform != null ? ImgTransform.X : 0, 0, 160); }
+            };
         }
 
         private void ShowReaderMenu(ScrollViewer sv, Windows.Foundation.Point pos)
@@ -628,7 +698,7 @@ namespace ReaderApp
             _titleText.Text = "已加书签：" + (_index + 1) + "页";
         }
 
-        private async Task ShowPageAsync(int index)
+        private async Task ShowPageAsync(int index, int enterDir = 0)
         {
             if (_book == null || _book.PageCount == 0) return;
             index = Math.Max(0, Math.Min(index, _book.PageCount - 1));
@@ -656,6 +726,17 @@ namespace ReaderApp
                     _image.Source = bmp;
                     FitImage();
                     _scroll.ChangeView(null, null, 1.0f, true);
+                    var t = ImgTransform;
+                    if (t != null)
+                    {
+                        if (enterDir != 0)
+                        {
+                            double w = _scroll.ActualWidth;
+                            t.X = enterDir * w * 0.85;
+                            AnimateX(t.X, 0, 180);
+                        }
+                        else t.X = 0;
+                    }
                     Trace.Log("page shown " + index);
                     PrefetchNext(index + 1);
                 }

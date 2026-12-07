@@ -137,7 +137,7 @@ namespace ReaderApp
             var fontRow = new Grid();
             fontRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             fontRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var fontSlider = new Slider { Minimum = 14, Maximum = 26, StepFrequency = 2, Value = _s.FontSize, VerticalAlignment = VerticalAlignment.Center };
+            var fontSlider = new Slider { Minimum = 14, Maximum = 40, StepFrequency = 2, Value = Math.Min(40, _s.FontSize), VerticalAlignment = VerticalAlignment.Center };
             _fontValue = new TextBlock { Text = _s.FontSize + " px", FontSize = 13, Foreground = new SolidColorBrush(Colors.White), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0), Width = 48 };
             fontSlider.ValueChanged += async (s, e) =>
             {
