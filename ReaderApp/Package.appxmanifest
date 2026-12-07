@@ -5,7 +5,7 @@
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   IgnorableNamespaces="uap mp">
 
-  <Identity Name="ReaderApp.Dev" Publisher="CN=ReaderDev" Version="1.8.1.0" />
+  <Identity Name="ReaderApp.Dev" Publisher="CN=ReaderDev" Version="1.8.2.0" />
   <mp:PhoneIdentity PhoneProductId="8f2c1a3e-6b7d-4e5f-9a0b-1c2d3e4f5a6b" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 
   <Properties>

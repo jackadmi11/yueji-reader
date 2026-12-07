@@ -147,8 +147,22 @@ namespace ReaderApp
             _web.Tapped += (s, e) =>
             {
                 if (e.PointerDeviceType == Windows.Devices.Input.PointerDeviceType.Mouse) return;
+                // 点按已成立：立刻取消页面里的长按计时，防止"点按也弹菜单"
+                CancelLongPress();
                 var p = e.GetPosition(_web);
                 HandleZoneTap(p.X, p.Y);
+            };
+            // 加载完成后主动补一次排版探测：15254 首屏可能黑屏，等不到 resize
+            _web.NavigationCompleted += async (s, e) =>
+            {
+                try
+                {
+                    await Task.Delay(350);
+                    await _web.InvokeScriptAsync("eval", new[] { "if(typeof __try==='function')__try();if(typeof __w==='function')__w();" });
+                    await Task.Delay(900);
+                    await _web.InvokeScriptAsync("eval", new[] { "if(typeof __w==='function')__w();" });
+                }
+                catch { }
             };
             _web.RightTapped += (s, e) => { e.Handled = true; TryShowMenu(e.GetPosition(_web)); };
             _web.Holding += (s, e) =>
@@ -363,6 +377,12 @@ namespace ReaderApp
         }
 
         private DateTime _lastSwipeAt;
+
+        private async void CancelLongPress()
+        {
+            try { await _web.InvokeScriptAsync("eval", new[] { "if(typeof __clr==='function')__clr();" }); }
+            catch { }
+        }
 
         // 把任意来源的坐标钳制到 WebView 可视范围内（留 4px 边距），
         // 保证 MenuFlyout.ShowAt 永远不会收到窗口外的点
@@ -602,6 +622,10 @@ namespace ReaderApp
             string script = "<script>" +
                 "var __scroll=" + (_scrollMode ? "true" : "false") + ",__p=0,__n=1,__s=0,__rf=" + restoreStr + ";" +
                 "function __w(){var c=document.getElementById('ct');if(!c)return;" +
+                // 15254 WebView 初次加载视口可能为 0：用实测像素显式定高，不依赖 vh
+                "var vh=window.innerHeight,vw=window.innerWidth,v=document.getElementById('vp');" +
+                "if(v&&vh>0){v.style.height=vh+'px';v.style.width=vw+'px';}" +
+                "if(vh>0)c.style.height=vh+'px';" +
                 "if(__scroll){var h=document.documentElement.scrollHeight-window.innerHeight;" +
                 "if(__rf>=0&&h>0)window.scrollTo(0,__rf*h);" +
                 "window.external.notify('pg:0:1');return;}" +
@@ -628,13 +652,19 @@ namespace ReaderApp
                 "if(!__scroll&&!document.getElementById('vp')){var v=document.createElement('div');v.id='vp';" +
                 "b.insertBefore(v,c);v.appendChild(c);}" +
                 "__w();}" +
-                "window.addEventListener('load',function(){setTimeout(__init,50);});" +
+                // 视口就绪探测：15254 首次加载 innerWidth/Height 可能短暂为 0，
+                // 每 250ms 重试直到拿到尺寸再正式排版（最多 8 秒），杜绝"黑屏等切后台"
+                "var __rt=0;" +
+                "function __try(){if(window.innerHeight>0&&window.innerWidth>0){__init();}" +
+                "else if(__rt<32){__rt++;setTimeout(__try,250);}}" +
+                "window.addEventListener('load',function(){__try();setTimeout(__w,400);});" +
                 "window.addEventListener('resize',function(){__w();});" +
+                "window.addEventListener('pageshow',function(){setTimeout(__w,100);});" +
                 "window.addEventListener('scroll',function(){if(!__scroll)return;" +
                 "var h=document.documentElement.scrollHeight-window.innerHeight;" +
                 "window.external.notify('sc:'+(h>0?window.pageYOffset/h:0));" +
                 "if(h>0&&window.pageYOffset>=h-4)window.external.notify('edge:1');});" +
-                "setTimeout(__init,300);" +
+                "__try();" +
                 // ── 脚本输入层：触控+鼠标统一走此通道；坐标一律归一化为 0~1 比例上报， ──
                 // ── C# 按 WebView 实际尺寸换算，杜绝 15254 高 DPI 下像素坐标越界崩溃 ──
                 "var __tx=0,__ty=0,__tt=0,__lp=null,__mv=false,__mf=false,__pd=false;" +
@@ -647,18 +677,25 @@ namespace ReaderApp
                 "__tx=e.clientX;__ty=e.clientY;__tt=Date.now();__mv=false;__mf=false;__nt('act:1');" +
                 "__lp=setTimeout(function(){__lp=null;__mf=true;" +
                 "__nt('menu:'+__fx(__tx)+':'+__fy(__ty));},600);});" +
+                "function __clr(){if(__lp){clearTimeout(__lp);__lp=null;}}" +
                 "document.addEventListener('pointermove',function(e){" +
                 "if(e.pointerType==='mouse'&&(e.clientY<12||e.clientY>window.innerHeight-12))__nt('hov:1');" +
                 "if(!__pd)return;" +
-                "if(Math.abs(e.clientX-__tx)>10||Math.abs(e.clientY-__ty)>10){__mv=true;" +
-                "if(__lp){clearTimeout(__lp);__lp=null;}}});" +
+                "if(Math.abs(e.clientX-__tx)>10||Math.abs(e.clientY-__ty)>10){__mv=true;__clr();}});" +
                 "document.addEventListener('pointerup',function(e){if(!__pd)return;__pd=false;" +
-                "if(__lp){clearTimeout(__lp);__lp=null;}if(__mf)return;" +
+                "__clr();if(__mf)return;" +
                 "var dx=e.clientX-__tx,dy=e.clientY-__ty,ms=Date.now()-__tt;" +
                 "if(!__mv){__nt('tap:'+__fx(e.clientX)+':'+__fy(e.clientY));}" +
                 "else if(ms<800&&Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.5){" +
                 "__nt('swipe:'+(dx<0?1:-1));}});" +
-                "document.addEventListener('pointercancel',function(){__pd=false;if(__lp){clearTimeout(__lp);__lp=null;}});" +
+                "document.addEventListener('pointercancel',function(){__pd=false;__clr();});" +
+                // 15254 内核 pointerup 可能丢失：touchend/mouseup/click 一律先掐掉长按计时，
+                // click 再兜底补报一次点按（C# 400ms 去重，不会双触发）
+                "document.addEventListener('touchend',function(){__clr();},true);" +
+                "document.addEventListener('touchcancel',function(){__pd=false;__clr();},true);" +
+                "document.addEventListener('mouseup',function(){__clr();},true);" +
+                "document.addEventListener('click',function(e){__clr();" +
+                "if(!__mf&&!__mv){__nt('tap:'+__fx(e.clientX)+':'+__fy(e.clientY));}},true);" +
                 "document.addEventListener('contextmenu',function(e){e.preventDefault();" +
                 "__mf=true;if(__lp){clearTimeout(__lp);__lp=null;}" +
                 "__nt('menu:'+__fx(e.clientX)+':'+__fy(e.clientY));});" +
