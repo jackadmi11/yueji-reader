@@ -1,0 +1,618 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using ReaderApp.Models;
+using ReaderApp.Services;
+using Windows.Data.Pdf;
+using Windows.Storage.Streams;
+using Windows.UI;
+using Windows.UI.Xaml;
+using Windows.UI.Xaml.Controls;
+using Windows.UI.Xaml.Input;
+using Windows.UI.Xaml.Media;
+using Windows.UI.Xaml.Media.Imaging;
+
+namespace ReaderApp
+{
+    // 普通类（不继承 Page），由 MainPage 直接承载，绕开旧系统页面激活问题
+    public sealed class ReaderView
+    {
+        private Book _book;
+        private List<Book> _books;
+        private ComicSource _comic;
+        private PdfDocument _pdf;
+        private int _index;
+        private int _renderSeq;
+        private bool _sliderSync;
+        private bool _stripMode;
+        private bool _stripLoading;
+        private int _stripLoaded;
+        private int _stripSeq;
+
+        private TextBlock _titleText;
+        private TextBlock _pageText;
+        private ScrollViewer _scroll;
+        private Image _image;
+        private ScrollViewer _stripScroll;
+        private StackPanel _stripPanel;
+        private Slider _slider;
+        private Button _prev;
+        private Button _next;
+        private Button _modeBtn;
+
+        public Grid Root { get; private set; }
+        public Action BackRequested { get; set; }
+        public string EffectiveKind { get; set; }
+
+        private string Kind
+        {
+            get { return EffectiveKind ?? (_book != null ? _book.Kind : null); }
+        }
+
+        public ReaderView()
+        {
+            Trace.Log("reader ctor begin");
+            BuildUi();
+            Trace.Log("reader ctor done");
+        }
+
+        private static readonly byte[][] ImageThemes =
+        {
+            new byte[] { 16, 16, 20 },
+            new byte[] { 0, 0, 0 },
+            new byte[] { 245, 241, 232 }
+        };
+        private static readonly string[] ImageThemeNames = { "深", "黑", "纸" };
+        private int _imgTheme;
+
+        private void BuildUi()
+        {
+            var root = new Grid();
+            object tv;
+            if (Windows.Storage.ApplicationData.Current.LocalSettings.Values.TryGetValue("imgTheme", out tv) && tv is int)
+                _imgTheme = (int)tv % ImageThemes.Length;
+            root.Background = new SolidColorBrush(Color.FromArgb(255, ImageThemes[_imgTheme][0], ImageThemes[_imgTheme][1], ImageThemes[_imgTheme][2]));
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            var top = new Grid { Padding = new Thickness(8, 6, 8, 6) };
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var back = new Button { Content = "← 书架" };
+            back.Click += (s, e) => { if (BackRequested != null) BackRequested(); };
+            Grid.SetColumn(back, 0);
+            top.Children.Add(back);
+
+            _titleText = new TextBlock
+            {
+                FontSize = 14,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(8, 0, 8, 0),
+                Foreground = new SolidColorBrush(Colors.White)
+            };
+            Grid.SetColumn(_titleText, 1);
+            top.Children.Add(_titleText);
+
+            _modeBtn = new Button { Content = "条漫", Margin = new Thickness(0, 0, 8, 0), Visibility = Visibility.Collapsed }; // 挂起：条漫模式加载慢，待优化
+            _modeBtn.Click += async (s, e) => await ToggleModeAsync();
+            Grid.SetColumn(_modeBtn, 2);
+            top.Children.Add(_modeBtn);
+
+            var bmBtn = new Button { Content = "书签", Margin = new Thickness(0, 0, 8, 0) };
+            bmBtn.Click += async (s, e) => await AddBookmarkAsync();
+            Grid.SetColumn(bmBtn, 3);
+            top.Children.Add(bmBtn);
+
+            var bgBtn = new Button { Content = ImageThemeNames[_imgTheme], Margin = new Thickness(0, 0, 8, 0) };
+            bgBtn.Click += (s, e) =>
+            {
+                _imgTheme = (_imgTheme + 1) % ImageThemes.Length;
+                bgBtn.Content = ImageThemeNames[_imgTheme];
+                Root.Background = new SolidColorBrush(Color.FromArgb(255, ImageThemes[_imgTheme][0], ImageThemes[_imgTheme][1], ImageThemes[_imgTheme][2]));
+                Windows.Storage.ApplicationData.Current.LocalSettings.Values["imgTheme"] = _imgTheme;
+            };
+            Grid.SetColumn(bgBtn, 4);
+            top.Children.Add(bgBtn);
+
+            _pageText = new TextBlock { FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Foreground = new SolidColorBrush(Colors.White) };
+            Grid.SetColumn(_pageText, 5);
+            top.Children.Add(_pageText);
+
+            Grid.SetRow(top, 0);
+            root.Children.Add(top);
+
+            _image = new Image
+            {
+                Stretch = Stretch.Fill,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            _scroll = new ScrollViewer
+            {
+                ZoomMode = ZoomMode.Enabled,
+                MinZoomFactor = 0.1f,
+                MaxZoomFactor = 8f,
+                HorizontalScrollMode = ScrollMode.Auto,
+                VerticalScrollMode = ScrollMode.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
+                Content = _image
+            };
+            _scroll.SizeChanged += (s, e) => { if (!_stripMode) FitImage(); };
+            AttachGestures(_scroll);
+            Grid.SetRow(_scroll, 1);
+            root.Children.Add(_scroll);
+
+            _stripPanel = new StackPanel { Orientation = Orientation.Vertical };
+            _stripScroll = new ScrollViewer
+            {
+                ZoomMode = ZoomMode.Disabled,
+                HorizontalScrollMode = ScrollMode.Disabled,
+                VerticalScrollMode = ScrollMode.Enabled,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
+                Content = _stripPanel,
+                Visibility = Visibility.Collapsed
+            };
+            _stripScroll.ViewChanged += StripScroll_ViewChanged;
+            Grid.SetRow(_stripScroll, 1);
+            root.Children.Add(_stripScroll);
+
+            var bottom = new Grid { Padding = new Thickness(8, 6, 8, 6) };
+            bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _prev = new Button { Content = "上一页" };
+            _prev.Click += async (s, e) => await ShowPageAsync(_index - 1);
+            Grid.SetColumn(_prev, 0);
+            bottom.Children.Add(_prev);
+
+            _slider = new Slider { Minimum = 0, Margin = new Thickness(12, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
+            _slider.ValueChanged += async (s, e) =>
+            {
+                if (_sliderSync || _book == null) return;
+                if (_stripMode) await JumpStripAsync((int)e.NewValue);
+                else await ShowPageAsync((int)e.NewValue);
+            };
+            Grid.SetColumn(_slider, 1);
+            bottom.Children.Add(_slider);
+
+            _next = new Button { Content = "下一页" };
+            _next.Click += async (s, e) => await ShowPageAsync(_index + 1);
+            Grid.SetColumn(_next, 2);
+            bottom.Children.Add(_next);
+
+            Grid.SetRow(bottom, 2);
+            root.Children.Add(bottom);
+
+            Root = root;
+        }
+
+        private void AttachGestures(ScrollViewer sv)
+        {
+            sv.Tapped += Area_Tapped;
+            sv.RightTapped += (s, e) => { e.Handled = true; ShowReaderMenu(sv, e.GetPosition(sv)); };
+            sv.Holding += (s, e) =>
+            {
+                if (e.HoldingState != Windows.UI.Input.HoldingState.Started) return;
+                e.Handled = true;
+                ShowReaderMenu(sv, e.GetPosition(sv));
+            };
+            // 挂起：滑动翻页真机无响应，待排查；保留系统手势（捏合缩放/放大后拖动）
+        }
+
+        private void ShowReaderMenu(ScrollViewer sv, Windows.Foundation.Point pos)
+        {
+            var menu = new Windows.UI.Xaml.Controls.MenuFlyout();
+            var bm = new Windows.UI.Xaml.Controls.MenuFlyoutItem { Text = "添加书签" };
+            bm.Click += async (s, e) => await AddBookmarkAsync();
+            var note = new Windows.UI.Xaml.Controls.MenuFlyoutItem { Text = "添加标注（笔记）" };
+            note.Click += async (s, e) => await AddNoteAsync();
+            var prev = new Windows.UI.Xaml.Controls.MenuFlyoutItem { Text = "上一页", IsEnabled = _index > 0 };
+            prev.Click += async (s, e) => await ShowPageAsync(_index - 1);
+            var next = new Windows.UI.Xaml.Controls.MenuFlyoutItem { Text = "下一页", IsEnabled = _book != null && _index < _book.PageCount - 1 };
+            next.Click += async (s, e) => await ShowPageAsync(_index + 1);
+            var zoom = new Windows.UI.Xaml.Controls.MenuFlyoutItem { Text = _scroll.ZoomFactor > 1.05f ? "还原缩放" : "放大 2.5 倍" };
+            zoom.Click += (s, e) => ToggleZoom();
+            menu.Items.Add(bm);
+            menu.Items.Add(note);
+            menu.Items.Add(new Windows.UI.Xaml.Controls.MenuFlyoutSeparator());
+            menu.Items.Add(prev);
+            menu.Items.Add(next);
+            menu.Items.Add(zoom);
+            menu.ShowAt(sv, pos);
+        }
+
+        private async Task AddNoteAsync()
+        {
+            if (_book == null) return;
+            var box = new TextBox { AcceptsReturn = true, Height = 110, PlaceholderText = "写下对当前页的标注…" };
+            var dlg = new ContentDialog
+            {
+                Title = "标注：第" + (_index + 1) + "页",
+                Content = box,
+                PrimaryButtonText = "保存",
+                SecondaryButtonText = "取消"
+            };
+            dlg.PrimaryButtonClick += async (s, e) =>
+            {
+                var text = box.Text.Trim();
+                if (text.Length == 0) return;
+                var list = await StatsService.LoadBookmarksAsync();
+                list.Add(new Bookmark
+                {
+                    BookId = _book.Id,
+                    Page = _index,
+                    Label = _book.Title + " · 第" + (_index + 1) + "页",
+                    Note = text,
+                    CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm")
+                });
+                await StatsService.SaveBookmarksAsync(list);
+                _titleText.Text = "已加标注：" + (_index + 1) + "页";
+            };
+            await dlg.ShowAsync();
+        }
+
+        private void Area_Tapped(object sender, TappedRoutedEventArgs e)
+        {
+            if (_book == null || _stripMode) return;
+            var sv = (ScrollViewer)sender;
+            var pos = e.GetPosition(sv);
+            double w = sv.ActualWidth;
+            if (w <= 0) return;
+            if (pos.X < w * 0.35) _ = ShowPageAsync(_index - 1);
+            else if (pos.X > w * 0.65) _ = ShowPageAsync(_index + 1);
+            else ToggleZoom();
+        }
+
+        private void Area_ManipulationCompleted(object sender, ManipulationCompletedRoutedEventArgs e)
+        {
+            if (_book == null || _stripMode) return;
+            var sv = (ScrollViewer)sender;
+            if (sv.ZoomFactor > 1.05f) return;
+            double dx = e.Cumulative.Translation.X;
+            double dy = e.Cumulative.Translation.Y;
+            if (Math.Abs(dx) > 70 && Math.Abs(dx) > Math.Abs(dy) * 1.5)
+            {
+                _ = ShowPageAsync(_index + (dx < 0 ? 1 : -1));
+            }
+        }
+
+        private async Task ToggleModeAsync()
+        {
+            if (_book == null) return;
+            _stripMode = !_stripMode;
+            _modeBtn.Content = _stripMode ? "翻页" : "条漫";
+            if (_stripMode)
+            {
+                _scroll.Visibility = Visibility.Collapsed;
+                _stripScroll.Visibility = Visibility.Visible;
+                _prev.IsEnabled = false;
+                _next.IsEnabled = false;
+                await BuildStripAsync();
+            }
+            else
+            {
+                _stripScroll.Visibility = Visibility.Collapsed;
+                _scroll.Visibility = Visibility.Visible;
+                await ShowPageAsync(_index);
+            }
+        }
+
+        private async Task BuildStripAsync()
+        {
+            int seq = ++_stripSeq;
+            _stripPanel.Children.Clear();
+            _stripLoaded = 0;
+            _stripLoading = false;
+            double vw = _stripScroll.ViewportWidth > 0 ? _stripScroll.ViewportWidth : 400;
+            for (int i = 0; i < _book.PageCount; i++)
+            {
+                var img = new Image
+                {
+                    Stretch = Stretch.Uniform,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Width = vw,
+                    Height = vw * 1.4,
+                    Tag = i
+                };
+                _stripPanel.Children.Add(img);
+            }
+            await LoadStripWindowAsync(_index, seq);
+            await JumpStripAsync(_index);
+        }
+
+        private async Task LoadStripWindowAsync(int center, int seq)
+        {
+            if (_stripLoading || _book == null) return;
+            _stripLoading = true;
+            try
+            {
+                int lo = Math.Max(_stripLoaded, center - 1);
+                int hi = Math.Min(_book.PageCount - 1, center + 3);
+                for (int i = lo; i <= hi; i++)
+                {
+                    if (seq != _stripSeq) return;
+                    var img = _stripPanel.Children[i] as Image;
+                    if (img == null || img.Source != null) continue;
+                    try
+                    {
+                        var bmp = await DecodePageAsync(i);
+                        if (seq != _stripSeq) return;
+                        img.Source = bmp;
+                        double vw = _stripScroll.ViewportWidth > 0 ? _stripScroll.ViewportWidth : 400;
+                        img.Height = bmp.PixelWidth > 0 ? vw * bmp.PixelHeight / bmp.PixelWidth : vw * 1.4;
+                    }
+                    catch { }
+                    if (i >= _stripLoaded) _stripLoaded = i + 1;
+                }
+            }
+            finally { _stripLoading = false; }
+        }
+
+        private async Task JumpStripAsync(int index)
+        {
+            if (_book == null || index < 0 || index >= _stripPanel.Children.Count) return;
+            await LoadStripWindowAsync(index, _stripSeq);
+            var img = _stripPanel.Children[index] as Image;
+            if (img == null) return;
+            try
+            {
+                var t = img.TransformToVisual(_stripPanel);
+                var p = t.TransformPoint(new Windows.Foundation.Point(0, 0));
+                _stripScroll.ChangeView(null, p.Y, null, true);
+            }
+            catch { }
+            _index = index;
+            UpdatePageUi(index);
+        }
+
+        private async void StripScroll_ViewChanged(object sender, ScrollViewerViewChangedEventArgs e)
+        {
+            if (!_stripMode || _book == null) return;
+            double top = _stripScroll.VerticalOffset;
+            double acc = 0;
+            int cur = 0;
+            for (int i = 0; i < _stripPanel.Children.Count; i++)
+            {
+                var fe = _stripPanel.Children[i] as FrameworkElement;
+                double hh = fe != null ? fe.ActualHeight : 0;
+                if (acc + hh > top + 10) { cur = i; break; }
+                acc += hh;
+                cur = i;
+            }
+            if (cur != _index)
+            {
+                _index = cur;
+                UpdatePageUi(cur);
+                _book.CurrentPage = cur;
+                await LibraryService.SaveAsync(_books);
+            }
+            if (!e.IsIntermediate) await LoadStripWindowAsync(cur, _stripSeq);
+        }
+
+        private void UpdatePageUi(int index)
+        {
+            _pageText.Text = (index + 1) + " / " + _book.PageCount;
+            _sliderSync = true;
+            _slider.Value = index;
+            _sliderSync = false;
+            if (!_stripMode)
+            {
+                _prev.IsEnabled = index > 0;
+                _next.IsEnabled = index < _book.PageCount - 1;
+            }
+        }
+
+        private Windows.Storage.StorageFolder _pagesFolder;
+        private System.Collections.Generic.List<Windows.Storage.StorageFile> _pageFiles;
+
+        private async Task EnsurePagesAsync()
+        {
+            if (_pageFiles != null) return;
+            _pagesFolder = await Windows.Storage.ApplicationData.Current.LocalFolder.GetFolderAsync("pages_" + _book.Id);
+            var files = await _pagesFolder.GetFilesAsync();
+            _pageFiles = files.OrderBy(f => f.Name).ToList();
+        }
+
+        private async Task<BitmapImage> DecodePageAsync(int index)
+        {
+            if (Kind == "comicimg")
+            {
+                await EnsurePagesAsync();
+                var bmp = new BitmapImage();
+                bmp.DecodePixelWidth = 1440;
+                using (var s = await _pageFiles[index].OpenStreamForReadAsync())
+                {
+                    var ms = new MemoryStream();
+                    await s.CopyToAsync(ms);
+                    ms.Position = 0;
+                    await bmp.SetSourceAsync(ms.AsRandomAccessStream());
+                }
+                return bmp;
+            }
+            if (Kind == "comic")
+            {
+                string kind = _comic.PageKind(index);
+                using (var s = _comic.OpenPage(index))
+                {
+                    if (kind == "webp") return await WebPHelper.DecodeAsync(s, 1440);
+                    var bmp = new BitmapImage();
+                    bmp.DecodePixelWidth = 1440;
+                    var ms = new MemoryStream();
+                    await s.CopyToAsync(ms);
+                    ms.Position = 0;
+                    await bmp.SetSourceAsync(ms.AsRandomAccessStream());
+                    return bmp;
+                }
+            }
+            else
+            {
+                var bmp = new BitmapImage();
+                using (var page = _pdf.GetPage((uint)index))
+                {
+                    var ms = new InMemoryRandomAccessStream();
+                    var opts = new PdfPageRenderOptions { DestinationWidth = 1440 };
+                    await page.RenderToStreamAsync(ms, opts);
+                    ms.Seek(0);
+                    await bmp.SetSourceAsync(ms);
+                }
+                return bmp;
+            }
+        }
+
+        private void FitImage()
+        {
+            try
+            {
+                var bmp = _image.Source as BitmapImage;
+                if (bmp == null || bmp.PixelWidth <= 0 || bmp.PixelHeight <= 0) return;
+                double vw = _scroll.ViewportWidth, vh = _scroll.ViewportHeight;
+                if (vw <= 0 || vh <= 0) return;
+                double scale = Math.Min(vw / bmp.PixelWidth, vh / bmp.PixelHeight);
+                double w = bmp.PixelWidth * scale, h = bmp.PixelHeight * scale;
+                if (double.IsNaN(_image.Width) || double.IsNaN(_image.Height)
+                    || Math.Abs(_image.Width - w) > 0.5 || Math.Abs(_image.Height - h) > 0.5)
+                {
+                    _image.Width = w;
+                    _image.Height = h;
+                }
+            }
+            catch { }
+        }
+
+        public async Task OpenAsync(string bookId)
+        {
+            try
+            {
+                Trace.Log("open begin id=" + bookId);
+                _books = await LibraryService.LoadAsync();
+                _book = LibraryService.Find(_books, bookId);
+                if (_book == null) { if (BackRequested != null) BackRequested(); return; }
+
+                _titleText.Text = _book.Title;
+                var file = await LibraryService.ResolveFileAsync(_book);
+                Trace.Log("file resolved kind=" + Kind);
+                if (Kind == "comic") _comic = await ComicSource.OpenAsync(file);
+                else if (Kind == "pdf") _pdf = await PdfDocument.LoadFromFileAsync(file);
+                else if (Kind == "comicimg")
+                {
+                    bool hasPages = false;
+                    try
+                    {
+                        await Windows.Storage.ApplicationData.Current.LocalFolder.GetFolderAsync("pages_" + _book.Id);
+                        hasPages = true;
+                    }
+                    catch { }
+                    if (!hasPages)
+                    {
+                        _titleText.Text = "正在提取插图…";
+                        int count = await BookImporter.ExtractPagesAsync(_book, file);
+                        if (count == 0) throw new InvalidDataException("这本书里没有可提取的插图");
+                        _book.PageCount = count;
+                        _book.CurrentPage = 0;
+                        await LibraryService.SaveAsync(_books);
+                        _titleText.Text = _book.Title;
+                    }
+                }
+                Trace.Log("source opened pages=" + _book.PageCount);
+
+                _index = Math.Max(0, Math.Min(_book.CurrentPage, _book.PageCount - 1));
+                _sliderSync = true;
+                _slider.Maximum = Math.Max(0, _book.PageCount - 1);
+                _slider.Value = _index;
+                _sliderSync = false;
+                await ShowPageAsync(_index);
+                StatsService.StartSession();
+                Trace.Log("open done");
+            }
+            catch (Exception ex)
+            {
+                Trace.Log("open EXCEPTION " + ex);
+                _titleText.Text = "打开失败：" + ex.Message;
+            }
+        }
+
+        public void Close()
+        {
+            _stripSeq++;
+            _ = StatsService.EndSessionAsync();
+            if (_comic != null) { _comic.Dispose(); _comic = null; }
+            _pdf = null;
+        }
+
+        private async Task AddBookmarkAsync()
+        {
+            if (_book == null) return;
+            var list = await StatsService.LoadBookmarksAsync();
+            list.Add(new Bookmark
+            {
+                BookId = _book.Id,
+                Page = _index,
+                Label = _book.Title + " · 第" + (_index + 1) + "页",
+                CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm")
+            });
+            await StatsService.SaveBookmarksAsync(list);
+            _titleText.Text = "已加书签：" + (_index + 1) + "页";
+        }
+
+        private async Task ShowPageAsync(int index)
+        {
+            if (_book == null || _book.PageCount == 0) return;
+            index = Math.Max(0, Math.Min(index, _book.PageCount - 1));
+            _index = index;
+            int seq = ++_renderSeq;
+
+            UpdatePageUi(index);
+
+            try
+            {
+                var bmp = await DecodePageAsync(index);
+                Trace.Log("decoded seq=" + seq);
+                if (seq == _renderSeq)
+                {
+                    _image.Source = bmp;
+                    FitImage();
+                    _scroll.ChangeView(null, null, 1.0f, true);
+                    Trace.Log("page shown " + index);
+                }
+            }
+            catch (Exception ex)
+            {
+                Trace.Log("render EXCEPTION " + ex);
+                _titleText.Text = "渲染失败：" + ex.Message;
+            }
+
+            _book.CurrentPage = index;
+            await LibraryService.SaveAsync(_books);
+        }
+
+        private void ToggleZoom()
+        {
+            if (double.IsNaN(_image.Width) || _image.Width <= 0) return;
+            if (_scroll.ZoomFactor > 1.05f)
+            {
+                _scroll.ChangeView(null, null, 1f, false);
+            }
+            else
+            {
+                const float z = 2.5f;
+                double ox = Math.Max(0, (_image.Width * z - _scroll.ViewportWidth) / 2);
+                double oy = Math.Max(0, (_image.Height * z - _scroll.ViewportHeight) / 2);
+                _scroll.ChangeView(ox, oy, z, false);
+            }
+        }
+    }
+}

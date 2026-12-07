@@ -1,0 +1,18 @@
+<Application
+    x:Class="ReaderApp.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:ReaderApp"
+    RequestedTheme="Dark">
+    <Application.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="#FF2A2A36"/>
+            <Setter Property="Foreground" Value="#FFE6E8F0"/>
+            <Setter Property="BorderBrush" Value="#FF404052"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10,5"/>
+            <!-- 注意：Control.CornerRadius 需 1809+，Lumia 950(15254) 不支持，勿加 -->
+            <Setter Property="FontSize" Value="13"/>
+        </Style>
+    </Application.Resources>
+</Application>

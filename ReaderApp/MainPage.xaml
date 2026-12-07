@@ -1,0 +1,91 @@
+<Page
+    x:Class="ReaderApp.MainPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:ReaderApp"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d"
+    Background="#FF121218">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0" Padding="16,12,16,6">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="阅己 Reader" FontSize="22" FontWeight="SemiBold"
+                       Foreground="#FF7FB4FF" VerticalAlignment="Center"/>
+            <Button x:Name="ImportButton" Grid.Column="1" Content="导入书籍" Click="ImportButton_Click"
+                    Background="#FF7FB4FF" Foreground="#FF101014" BorderThickness="0"
+                    Padding="14,6" FontWeight="SemiBold"/>
+        </Grid>
+
+        <Grid Grid.Row="1" Padding="16,0,16,6">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="SearchBox" PlaceholderText="搜索书名/系列/标签" TextChanged="Filter_Changed"/>
+            <ComboBox x:Name="SeriesFilter" Grid.Column="1" Width="104" Margin="6,0,0,0" SelectionChanged="Filter_Changed"/>
+            <ComboBox x:Name="TagFilter" Grid.Column="2" Width="104" Margin="6,0,0,0" SelectionChanged="Filter_Changed"/>
+        </Grid>
+
+        <StackPanel Grid.Row="2" Orientation="Horizontal" Padding="16,0,16,8">
+            <Button x:Name="ManageButton" Content="管理" Click="ManageButton_Click"
+                    Padding="10,3" FontSize="12" Background="#FF23232E" Foreground="#FFB9C4D6"/>
+            <Button x:Name="LogButton" Content="日志" Click="LogButton_Click" Margin="6,0,0,0"
+                    Padding="10,3" FontSize="12" Background="#FF23232E" Foreground="#FFB9C4D6"/>
+            <Button x:Name="StatsButton" Content="统计" Click="StatsButton_Click" Margin="6,0,0,0"
+                    Padding="10,3" FontSize="12" Background="#FF23232E" Foreground="#FFB9C4D6"/>
+        </StackPanel>
+
+        <TextBlock x:Name="EmptyHint" Grid.Row="3" Text="书架空空如也&#10;点右上“导入书籍”选择 CBZ / ZIP / PDF / EPUB / TXT / MOBI"
+                   HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
+                   FontSize="15" Foreground="#FF6B7280"/>
+
+        <GridView x:Name="BooksGrid" Grid.Row="3" Padding="10,0"
+                  IsItemClickEnabled="True" ItemClick="BooksGrid_ItemClick"
+                  Holding="BooksGrid_Holding" RightTapped="BooksGrid_RightTapped"
+                  SelectionMode="None">
+            <GridView.ItemTemplate>
+                <DataTemplate>
+                    <Grid Width="124" Margin="6">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="176"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Border Grid.Row="0" CornerRadius="6" Background="#FF1D1D26"
+                                BorderBrush="#FF2C2C3A" BorderThickness="1">
+                            <Grid>
+                                <TextBlock Text="{Binding Title}" FontSize="12" Foreground="#FF8A93A6"
+                                           TextWrapping="Wrap" TextAlignment="Center"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" Margin="10"/>
+                                <Image Source="{Binding CoverImage}" Stretch="UniformToFill"/>
+                            </Grid>
+                        </Border>
+                        <TextBlock Grid.Row="1" Text="{Binding Title}" FontSize="13" Foreground="#FFE8EAF0"
+                                   MaxLines="2" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                        <TextBlock Grid.Row="2" Text="{Binding ProgressText}" FontSize="11" Foreground="#FF9AA3B5"/>
+                        <TextBlock Grid.Row="3" Text="{Binding MetaText}" FontSize="10" Foreground="#FF6B7280"
+                                   TextTrimming="CharacterEllipsis"/>
+                    </Grid>
+                </DataTemplate>
+            </GridView.ItemTemplate>
+        </GridView>
+
+        <TextBlock x:Name="TraceText" Grid.Row="4" FontSize="11" Visibility="Collapsed"
+                   TextWrapping="Wrap" Margin="16,4" Foreground="#FFE0A0A0"/>
+    </Grid>
+</Page>

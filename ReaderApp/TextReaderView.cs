@@ -1,0 +1,334 @@
+using System;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using ReaderApp.Models;
+using ReaderApp.Services;
+using Windows.Storage;
+using Windows.UI;
+using Windows.UI.Xaml;
+using Windows.UI.Xaml.Controls;
+using Windows.UI.Xaml.Media;
+
+namespace ReaderApp
+{
+    public sealed class TextReaderView
+    {
+        private Book _book;
+        private List<Book> _books;
+        private EpubSource _epub;
+        private TxtSource _txt;
+        private MobiSource _mobi;
+        private int _index;
+        private int _font = 18;
+        private double _line = 1.7;
+        private bool _navSync;
+
+        private static readonly string[][] TextThemes =
+        {
+            new[] { "#f5f1e8", "#222222" },
+            new[] { "#101014", "#c8c8c8" },
+            new[] { "#ffffff", "#111111" },
+            new[] { "#e8f3ea", "#243428" }
+        };
+        private static readonly string[] TextThemeNames = { "纸色", "夜间", "白", "绿" };
+        private int _theme;
+
+        private TextBlock _titleText;
+        private TextBlock _pageText;
+        private WebView _web;
+        private Slider _slider;
+        private Button _prev, _next, _tocBtn, _aaBtn, _themeBtn;
+        private ListView _tocList;
+
+        public Grid Root { get; private set; }
+        public Action BackRequested { get; set; }
+
+        public TextReaderView()
+        {
+            BuildUi();
+        }
+
+        private void BuildUi()
+        {
+            var root = new Grid();
+            root.Background = new SolidColorBrush(Color.FromArgb(255, 16, 16, 20));
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            var top = new Grid { Padding = new Thickness(8, 6, 8, 6) };
+            for (int i = 0; i < 7; i++)
+                top.ColumnDefinitions.Add(new ColumnDefinition { Width = i == 1 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+
+            var back = new Button { Content = "← 书架" };
+            back.Click += (s, e) => { if (BackRequested != null) BackRequested(); };
+            Grid.SetColumn(back, 0);
+            top.Children.Add(back);
+
+            _titleText = new TextBlock
+            {
+                FontSize = 14,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(8, 0, 8, 0),
+                Foreground = new SolidColorBrush(Colors.White)
+            };
+            Grid.SetColumn(_titleText, 1);
+            top.Children.Add(_titleText);
+
+            _tocBtn = new Button { Content = "目录", Margin = new Thickness(0, 0, 4, 0) };
+            _tocBtn.Click += (s, e) => { _tocList.Visibility = _tocList.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible; };
+            Grid.SetColumn(_tocBtn, 2);
+            top.Children.Add(_tocBtn);
+
+            _aaBtn = new Button { Content = "字号", Margin = new Thickness(0, 0, 4, 0) };
+            _aaBtn.Click += async (s, e) => { _font = _font >= 26 ? 14 : _font + 2; await ShowChapterAsync(_index); };
+            Grid.SetColumn(_aaBtn, 3);
+            top.Children.Add(_aaBtn);
+
+            _themeBtn = new Button { Content = "纸色", Margin = new Thickness(0, 0, 4, 0) };
+            _themeBtn.Click += async (s, e) =>
+            {
+                _theme = (_theme + 1) % TextThemes.Length;
+                _themeBtn.Content = TextThemeNames[_theme];
+                Windows.Storage.ApplicationData.Current.LocalSettings.Values["textTheme"] = _theme;
+                await ShowChapterAsync(_index);
+            };
+            Grid.SetColumn(_themeBtn, 4);
+            top.Children.Add(_themeBtn);
+
+            var bmBtn = new Button { Content = "书签", Margin = new Thickness(0, 0, 4, 0) };
+            bmBtn.Click += async (s, e) => await AddBookmarkAsync();
+            Grid.SetColumn(bmBtn, 5);
+            top.Children.Add(bmBtn);
+
+            _pageText = new TextBlock { FontSize = 13, VerticalAlignment = VerticalAlignment.Center, Foreground = new SolidColorBrush(Colors.White) };
+            Grid.SetColumn(_pageText, 6);
+            top.Children.Add(_pageText);
+
+            Grid.SetRow(top, 0);
+            root.Children.Add(top);
+
+            _web = new WebView();
+            _web.NavigationCompleted += async (s, e) =>
+            {
+                try
+                {
+                    var r = await _web.InvokeScriptAsync("eval", new[] { "String(document.documentElement.scrollTop)" });
+                    double off;
+                    if (!string.IsNullOrEmpty(r) && double.TryParse(r, out off) && off > 0)
+                        await _web.InvokeScriptAsync("eval", new[] { "window.scrollTo(0," + off.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")" });
+                }
+                catch { }
+            };
+            _web.RightTapped += (s, e) => { e.Handled = true; ShowTextMenu(e.GetPosition(_web)); };
+            _web.Holding += (s, e) =>
+            {
+                if (e.HoldingState != Windows.UI.Input.HoldingState.Started) return;
+                e.Handled = true;
+                ShowTextMenu(e.GetPosition(_web));
+            };
+            Grid.SetRow(_web, 1);
+            root.Children.Add(_web);
+
+            _tocList = new ListView
+            {
+                Visibility = Visibility.Collapsed,
+                Background = new SolidColorBrush(Color.FromArgb(240, 24, 24, 28)),
+                Width = 260,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                SelectionMode = ListViewSelectionMode.Single
+            };
+            _tocList.SelectionChanged += async (s, e) =>
+            {
+                if (_navSync) return;
+                var idx = _tocList.SelectedIndex;
+                if (idx >= 0)
+                {
+                    _tocList.Visibility = Visibility.Collapsed;
+                    await ShowChapterAsync(idx);
+                }
+            };
+            Grid.SetRow(_tocList, 1);
+            root.Children.Add(_tocList);
+
+            var bottom = new Grid { Padding = new Thickness(8, 6, 8, 6) };
+            bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _prev = new Button { Content = "上一章" };
+            _prev.Click += async (s, e) => await ShowChapterAsync(_index - 1);
+            Grid.SetColumn(_prev, 0);
+            bottom.Children.Add(_prev);
+
+            _slider = new Slider { Minimum = 0, Margin = new Thickness(12, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
+            _slider.ValueChanged += async (s, e) =>
+            {
+                if (_navSync || _book == null) return;
+                await ShowChapterAsync((int)e.NewValue);
+            };
+            Grid.SetColumn(_slider, 1);
+            bottom.Children.Add(_slider);
+
+            _next = new Button { Content = "下一章" };
+            _next.Click += async (s, e) => await ShowChapterAsync(_index + 1);
+            Grid.SetColumn(_next, 2);
+            bottom.Children.Add(_next);
+
+            Grid.SetRow(bottom, 2);
+            root.Children.Add(bottom);
+
+            Root = root;
+        }
+
+        public async Task OpenAsync(string bookId)
+        {
+            try
+            {
+                _books = await LibraryService.LoadAsync();
+                _book = LibraryService.Find(_books, bookId);
+                if (_book == null) { if (BackRequested != null) BackRequested(); return; }
+                _titleText.Text = _book.Title;
+                var file = await LibraryService.ResolveFileAsync(_book);
+                if (_book.Kind == "epub") _epub = await EpubSource.OpenAsync(file);
+                else if (_book.Kind == "mobi") _mobi = await MobiSource.OpenAsync(file);
+                else _txt = await TxtSource.OpenAsync(file);
+
+                object themeVal;
+                if (Windows.Storage.ApplicationData.Current.LocalSettings.Values.TryGetValue("textTheme", out themeVal) && themeVal is int)
+                    _theme = (int)themeVal % TextThemes.Length;
+                _themeBtn.Content = TextThemeNames[_theme];
+
+                var chapters = _epub != null ? _epub.Chapters : (_mobi != null ? _mobi.Chapters : _txt.Chapters);
+                _navSync = true;
+                _tocList.ItemsSource = chapters;
+                _tocList.DisplayMemberPath = "Title";
+                _slider.Maximum = Math.Max(0, chapters.Count - 1);
+                _navSync = false;
+
+                _index = Math.Max(0, Math.Min(_book.CurrentPage, chapters.Count - 1));
+                await ShowChapterAsync(_index);
+                StatsService.StartSession();
+            }
+            catch (Exception ex)
+            {
+                _titleText.Text = "打开失败：" + ex.Message;
+            }
+        }
+
+        public void Close()
+        {
+            _ = StatsService.EndSessionAsync();
+            if (_epub != null) { _epub.Dispose(); _epub = null; }
+            _txt = null;
+        }
+
+        private void ShowTextMenu(Windows.Foundation.Point pos)
+        {
+            var menu = new Windows.UI.Xaml.Controls.MenuFlyout();
+            var bm = new Windows.UI.Xaml.Controls.MenuFlyoutItem { Text = "添加书签" };
+            bm.Click += async (s, e) => await AddBookmarkAsync();
+            var note = new Windows.UI.Xaml.Controls.MenuFlyoutItem { Text = "添加标注（笔记）" };
+            note.Click += async (s, e) => await AddNoteAsync();
+            int count = _epub != null ? _epub.Chapters.Count : (_mobi != null ? _mobi.Chapters.Count : (_txt != null ? _txt.Chapters.Count : 0));
+            var prev = new Windows.UI.Xaml.Controls.MenuFlyoutItem { Text = "上一章", IsEnabled = _index > 0 };
+            prev.Click += async (s, e) => await ShowChapterAsync(_index - 1);
+            var next = new Windows.UI.Xaml.Controls.MenuFlyoutItem { Text = "下一章", IsEnabled = _index < count - 1 };
+            next.Click += async (s, e) => await ShowChapterAsync(_index + 1);
+            menu.Items.Add(bm);
+            menu.Items.Add(note);
+            menu.Items.Add(new Windows.UI.Xaml.Controls.MenuFlyoutSeparator());
+            menu.Items.Add(prev);
+            menu.Items.Add(next);
+            menu.ShowAt(_web, pos);
+        }
+
+        private async Task AddNoteAsync()
+        {
+            if (_book == null) return;
+            var box = new TextBox { AcceptsReturn = true, Height = 110, PlaceholderText = "写下对当前章节的标注…" };
+            var dlg = new ContentDialog
+            {
+                Title = "标注：第" + (_index + 1) + "章",
+                Content = box,
+                PrimaryButtonText = "保存",
+                SecondaryButtonText = "取消"
+            };
+            dlg.PrimaryButtonClick += async (s, e) =>
+            {
+                var text = box.Text.Trim();
+                if (text.Length == 0) return;
+                var chapters = _epub != null ? _epub.Chapters : (_mobi != null ? _mobi.Chapters : _txt.Chapters);
+                string label = _index < chapters.Count ? chapters[_index].Title : ("第" + (_index + 1) + "章");
+                var list = await StatsService.LoadBookmarksAsync();
+                list.Add(new Bookmark
+                {
+                    BookId = _book.Id,
+                    Page = _index,
+                    Label = _book.Title + " · " + label,
+                    Note = text,
+                    CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm")
+                });
+                await StatsService.SaveBookmarksAsync(list);
+                _titleText.Text = "已加标注：" + label;
+            };
+            await dlg.ShowAsync();
+        }
+
+        private async Task AddBookmarkAsync()
+        {
+            if (_book == null) return;
+            var list = await StatsService.LoadBookmarksAsync();
+            var chapters = _epub != null ? _epub.Chapters : (_mobi != null ? _mobi.Chapters : _txt.Chapters);
+            string label = _index < chapters.Count ? chapters[_index].Title : ("第" + (_index + 1) + "章");
+            list.Add(new Bookmark
+            {
+                BookId = _book.Id,
+                Page = _index,
+                Label = _book.Title + " · " + label,
+                CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm")
+            });
+            await StatsService.SaveBookmarksAsync(list);
+            _titleText.Text = "已加书签：" + label;
+        }
+
+        private async Task ShowChapterAsync(int index)
+        {
+            if (_book == null) return;
+            int count = _epub != null ? _epub.Chapters.Count : (_mobi != null ? _mobi.Chapters.Count : _txt.Chapters.Count);
+            index = Math.Max(0, Math.Min(index, count - 1));
+            _index = index;
+
+            _pageText.Text = (index + 1) + "/" + count;
+            _navSync = true;
+            _slider.Value = index;
+            _tocList.SelectedIndex = index;
+            _navSync = false;
+            _prev.IsEnabled = index > 0;
+            _next.IsEnabled = index < count - 1;
+
+            string html = _epub != null ? await _epub.GetChapterHtmlAsync(index)
+                : (_mobi != null ? _mobi.GetChapterHtml(index) : _txt.GetChapterHtml(index));
+            string bg = TextThemes[_theme][0];
+            string fg = TextThemes[_theme][1];
+            string style = "<style>html,body{margin:0;padding:16px;background:" + bg + ";color:" + fg +
+                ";font-size:" + _font + "px;line-height:" + _line.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                ";word-wrap:break-word;}p{margin:0 0 0.8em 0;}img{max-width:100%;height:auto;}</style>";
+            html = Regex.Replace(html, "<head(\\s[^>]*)?>", m => m.Value + style, RegexOptions.IgnoreCase);
+            if (html.IndexOf("<head", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                if (Regex.IsMatch(html, "<html(\\s[^>]*)?>", RegexOptions.IgnoreCase))
+                    html = Regex.Replace(html, "<html(\\s[^>]*)?>", m => m.Value + "<head>" + style + "</head>", RegexOptions.IgnoreCase);
+                else html = "<html><head>" + style + "</head><body>" + html + "</body></html>";
+            }
+
+            _web.NavigateToString(html);
+
+            _book.CurrentPage = index;
+            await LibraryService.SaveAsync(_books);
+        }
+    }
+}

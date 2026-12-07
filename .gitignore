@@ -1,0 +1,27 @@
+# 构建产物：每次编译都能重新生成，不入库
+bin/
+obj/
+AppPackages/
+.vs/
+
+# 用户书籍与个人数据：绝不入库（版权 + 隐私）
+TestBooks/
+*.mobi
+*.azw
+*.azw3
+*.epub
+*.cbz
+*.pdf
+
+# 本地日志与临时文件
+*.log
+dist/
+
+# 安装包：体积大且每次构建都变，应放 Releases 附件而非仓库
+*.appx
+*.msix
+*.appxbundle
+
+# 签名证书：即使是自签开发证书也不入库，随 Release 附件单独提供
+*.cer
+*.pfx
