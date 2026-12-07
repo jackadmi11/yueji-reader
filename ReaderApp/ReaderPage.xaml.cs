@@ -494,7 +494,12 @@ namespace ReaderApp
                 int lo = Math.Max(0, center - 2);
                 int hi = Math.Min(_book.PageCount - 1, center + 5);
                 double vw = _stripScroll.ViewportWidth > 0 ? _stripScroll.ViewportWidth : 400;
-                int decodeWidth = (int)Math.Min(1080, Math.Max(320, vw));
+                // 按物理像素解码：高分屏（如 Lumia 950 缩放 350%）下 vw 是逻辑像素，
+                // 直接用它解码会被拉伸约 3.5 倍导致模糊；乘缩放系数并放宽上限
+                double scale = 1;
+                try { scale = Windows.Graphics.Display.DisplayInformation.GetForCurrentView().RawPixelsPerViewPixel; } catch { }
+                if (scale < 1) scale = 1;
+                int decodeWidth = (int)Math.Min(2560, Math.Max(640, vw * scale));
                 for (int i = lo; i <= hi; i++)
                 {
                     if (seq != _stripSeq) return;

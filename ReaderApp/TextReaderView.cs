@@ -93,6 +93,12 @@ namespace ReaderApp
             // C# 侧按时间戳去重，防止两层同时上报造成双触发
             _web = new WebView();
             _web.ScriptNotify += Web_ScriptNotify;
+            // 诊断：记录导航结果与控件尺寸（只记日志，不改行为）
+            _web.NavigationCompleted += (s, e) =>
+            {
+                Services.Trace.Log("text navdone ok=" + e.IsSuccess + " status=" + e.WebErrorStatus
+                    + " webW=" + _web.ActualWidth + " webH=" + _web.ActualHeight);
+            };
             _web.Tapped += (s, e) =>
             {
                 if (e.PointerDeviceType == Windows.Devices.Input.PointerDeviceType.Mouse) return;
@@ -253,11 +259,13 @@ namespace ReaderApp
                 _navSync = false;
 
                 _index = Math.Max(0, Math.Min(_book.CurrentPage, chapters.Count - 1));
+                Services.Trace.Log("text open kind=" + _book.Kind + " chapters=" + chapters.Count + " idx=" + _index + " scroll=" + _scrollMode + " font=" + _font);
                 await ShowChapterAsync(_index);
                 StatsService.StartSession();
             }
             catch (Exception ex)
             {
+                Services.Trace.Log("text open EXCEPTION " + ex);
                 _titleText.Text = "打开失败：" + ex.Message;
             }
         }
@@ -381,7 +389,14 @@ namespace ReaderApp
 
         private async void Web_ScriptNotify(object sender, NotifyEventArgs e)
         {
-            try { await HandleNotifyAsync(e.Value ?? ""); }
+            try
+            {
+                string v = e.Value ?? "";
+                // 诊断：高频进度消息不记，其余全记，便于手机端取证
+                if (!v.StartsWith("sc:") && !v.StartsWith("pg:") && v != "act:1" && v != "hov:1")
+                    Services.Trace.Log("text notify " + v);
+                await HandleNotifyAsync(v);
+            }
             catch (Exception ex) { Services.Trace.Log("notify EXCEPTION msg=" + (e.Value ?? "") + " " + ex); }
         }
 
@@ -587,7 +602,8 @@ namespace ReaderApp
                 "function __w(){var c=document.getElementById('ct');if(!c)return;" +
                 "if(__scroll){var h=document.documentElement.scrollHeight-window.innerHeight;" +
                 "if(__rf>=0&&h>0)window.scrollTo(0,__rf*h);" +
-                "window.external.notify('pg:0:1');return;}" +
+                "window.external.notify('pg:0:1');" +
+                "window.external.notify('diag:w='+window.innerWidth+' h='+window.innerHeight+' sh='+document.documentElement.scrollHeight+' scroll=1');return;}" +
                 "var cs=window.getComputedStyle(c);" +
                 "__s=c.clientWidth-parseFloat(cs.paddingLeft)-parseFloat(cs.paddingRight);" +
                 "if(__s<50)__s=50;" +
@@ -597,7 +613,8 @@ namespace ReaderApp
                 "if(__p>=__n)__p=__n-1;" +
                 "c.style.transition='none';" +
                 "c.style.transform='translateX('+(-__p*(__s+32))+'px)';" +
-                "window.external.notify('pg:'+__p+':'+__n);}" +
+                "window.external.notify('pg:'+__p+':'+__n);" +
+                "window.external.notify('diag:w='+window.innerWidth+' h='+window.innerHeight+' s='+__s+' n='+__n+' sw='+c.scrollWidth+' sh='+c.scrollHeight);}" +
                 "function __go(d){if(__scroll){window.scrollBy(0,d*window.innerHeight*0.9);return;}" +
                 "var c=document.getElementById('ct');if(!c)return;" +
                 "var t=__p+d;if(t<0){window.external.notify('edge:-1');return;}" +
@@ -623,6 +640,7 @@ namespace ReaderApp
                 "function __nt(m){try{window.external.notify(m);}catch(e){}}" +
                 "window.onerror=function(m,s,l){__nt('jserr:'+m+'@'+l);return false;};" +
                 "__nt('jsok:1');" +
+                "__nt('diag:init w='+window.innerWidth+' h='+window.innerHeight+' body='+(document.body?document.body.children.length:-1)+' scroll='+__scroll);" +
                 "document.addEventListener('pointerdown',function(e){__pd=true;" +
                 "__tx=e.clientX;__ty=e.clientY;__mv=false;__mf=false;__nt('act:1');" +
                 "if(e.pointerType!=='mouse'){" +
@@ -648,6 +666,7 @@ namespace ReaderApp
                 else html = "<html><head>" + style + "</head><body>" + html + "</body></html>";
             }
 
+            Services.Trace.Log("text nav idx=" + index + " htmlLen=" + html.Length);
             _web.NavigateToString(html);
 
             _book.CurrentPage = index;
