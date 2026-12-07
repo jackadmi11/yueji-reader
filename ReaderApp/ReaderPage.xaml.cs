@@ -103,7 +103,7 @@ namespace ReaderApp
             Grid.SetColumn(_titleText, 1);
             top.Children.Add(_titleText);
 
-            _modeBtn = new Button { Content = "条漫", Margin = new Thickness(0, 0, 8, 0), Visibility = Visibility.Collapsed }; // 挂起：条漫模式加载慢，待优化
+            _modeBtn = new Button { Content = "条漫", Margin = new Thickness(0, 0, 8, 0) };
             _modeBtn.Click += async (s, e) => await ToggleModeAsync();
             Grid.SetColumn(_modeBtn, 2);
             top.Children.Add(_modeBtn);
@@ -200,6 +200,10 @@ namespace ReaderApp
             Root = root;
         }
 
+        private bool _ptrDown;
+        private Windows.Foundation.Point _ptrStart;
+        private DateTime _ptrTime;
+
         private void AttachGestures(ScrollViewer sv)
         {
             sv.Tapped += Area_Tapped;
@@ -210,7 +214,26 @@ namespace ReaderApp
                 e.Handled = true;
                 ShowReaderMenu(sv, e.GetPosition(sv));
             };
-            // 挂起：滑动翻页真机无响应，待排查；保留系统手势（捏合缩放/放大后拖动）
+            // 滑动翻页：Pointer 按下/释放位移判定（Manipulation 会被 ScrollViewer 系统手势吞掉）
+            sv.PointerPressed += (s, e) =>
+            {
+                _ptrDown = true;
+                _ptrStart = e.GetCurrentPoint(sv).Position;
+                _ptrTime = DateTime.Now;
+            };
+            sv.PointerReleased += (s, e) =>
+            {
+                if (!_ptrDown) return;
+                _ptrDown = false;
+                if (_book == null || _stripMode) return;
+                if (_scroll.ZoomFactor > 1.05f) return; // 放大后拖动查看，不翻页
+                var p = e.GetCurrentPoint(sv).Position;
+                double dx = p.X - _ptrStart.X, dy = p.Y - _ptrStart.Y;
+                double ms = (DateTime.Now - _ptrTime).TotalMilliseconds;
+                if (ms < 800 && Math.Abs(dx) > 80 && Math.Abs(dx) > Math.Abs(dy) * 1.5)
+                    _ = ShowPageAsync(_index + (dx < 0 ? 1 : -1));
+            };
+            sv.PointerCanceled += (s, e) => { _ptrDown = false; };
         }
 
         private void ShowReaderMenu(ScrollViewer sv, Windows.Foundation.Point pos)
@@ -277,19 +300,6 @@ namespace ReaderApp
             else ToggleZoom();
         }
 
-        private void Area_ManipulationCompleted(object sender, ManipulationCompletedRoutedEventArgs e)
-        {
-            if (_book == null || _stripMode) return;
-            var sv = (ScrollViewer)sender;
-            if (sv.ZoomFactor > 1.05f) return;
-            double dx = e.Cumulative.Translation.X;
-            double dy = e.Cumulative.Translation.Y;
-            if (Math.Abs(dx) > 70 && Math.Abs(dx) > Math.Abs(dy) * 1.5)
-            {
-                _ = ShowPageAsync(_index + (dx < 0 ? 1 : -1));
-            }
-        }
-
         private async Task ToggleModeAsync()
         {
             if (_book == null) return;
@@ -311,15 +321,19 @@ namespace ReaderApp
             }
         }
 
+        private double[] _stripHeights;
+
         private async Task BuildStripAsync()
         {
             int seq = ++_stripSeq;
             _stripPanel.Children.Clear();
             _stripLoaded = 0;
             _stripLoading = false;
+            _stripHeights = new double[_book.PageCount];
             double vw = _stripScroll.ViewportWidth > 0 ? _stripScroll.ViewportWidth : 400;
             for (int i = 0; i < _book.PageCount; i++)
             {
+                _stripHeights[i] = vw * 1.4;
                 var img = new Image
                 {
                     Stretch = Stretch.Uniform,
@@ -340,8 +354,10 @@ namespace ReaderApp
             _stripLoading = true;
             try
             {
-                int lo = Math.Max(_stripLoaded, center - 1);
-                int hi = Math.Min(_book.PageCount - 1, center + 3);
+                int lo = Math.Max(0, center - 2);
+                int hi = Math.Min(_book.PageCount - 1, center + 5);
+                double vw = _stripScroll.ViewportWidth > 0 ? _stripScroll.ViewportWidth : 400;
+                int decodeWidth = (int)Math.Min(1080, Math.Max(320, vw));
                 for (int i = lo; i <= hi; i++)
                 {
                     if (seq != _stripSeq) return;
@@ -349,11 +365,11 @@ namespace ReaderApp
                     if (img == null || img.Source != null) continue;
                     try
                     {
-                        var bmp = await DecodePageAsync(i);
+                        var bmp = await DecodePageAsync(i, decodeWidth);
                         if (seq != _stripSeq) return;
                         img.Source = bmp;
-                        double vw = _stripScroll.ViewportWidth > 0 ? _stripScroll.ViewportWidth : 400;
                         img.Height = bmp.PixelWidth > 0 ? vw * bmp.PixelHeight / bmp.PixelWidth : vw * 1.4;
+                        if (_stripHeights != null && i < _stripHeights.Length) _stripHeights[i] = img.Height;
                     }
                     catch { }
                     if (i >= _stripLoaded) _stripLoaded = i + 1;
@@ -366,15 +382,10 @@ namespace ReaderApp
         {
             if (_book == null || index < 0 || index >= _stripPanel.Children.Count) return;
             await LoadStripWindowAsync(index, _stripSeq);
-            var img = _stripPanel.Children[index] as Image;
-            if (img == null) return;
-            try
-            {
-                var t = img.TransformToVisual(_stripPanel);
-                var p = t.TransformPoint(new Windows.Foundation.Point(0, 0));
-                _stripScroll.ChangeView(null, p.Y, null, true);
-            }
-            catch { }
+            double y = 0;
+            if (_stripHeights != null)
+                for (int i = 0; i < index && i < _stripHeights.Length; i++) y += _stripHeights[i];
+            _stripScroll.ChangeView(null, y, null, true);
             _index = index;
             UpdatePageUi(index);
         }
@@ -385,13 +396,14 @@ namespace ReaderApp
             double top = _stripScroll.VerticalOffset;
             double acc = 0;
             int cur = 0;
-            for (int i = 0; i < _stripPanel.Children.Count; i++)
+            if (_stripHeights != null)
             {
-                var fe = _stripPanel.Children[i] as FrameworkElement;
-                double hh = fe != null ? fe.ActualHeight : 0;
-                if (acc + hh > top + 10) { cur = i; break; }
-                acc += hh;
-                cur = i;
+                for (int i = 0; i < _stripHeights.Length; i++)
+                {
+                    if (acc + _stripHeights[i] > top + 10) { cur = i; break; }
+                    acc += _stripHeights[i];
+                    cur = i;
+                }
             }
             if (cur != _index)
             {
@@ -400,7 +412,7 @@ namespace ReaderApp
                 _book.CurrentPage = cur;
                 await LibraryService.SaveAsync(_books);
             }
-            if (!e.IsIntermediate) await LoadStripWindowAsync(cur, _stripSeq);
+            await LoadStripWindowAsync(cur, _stripSeq);
         }
 
         private void UpdatePageUi(int index)
@@ -427,13 +439,14 @@ namespace ReaderApp
             _pageFiles = files.OrderBy(f => f.Name).ToList();
         }
 
-        private async Task<BitmapImage> DecodePageAsync(int index)
+        private async Task<BitmapImage> DecodePageAsync(int index, int width = 1440)
         {
+            if (width < 64) width = 64;
             if (Kind == "comicimg")
             {
                 await EnsurePagesAsync();
                 var bmp = new BitmapImage();
-                bmp.DecodePixelWidth = 1440;
+                bmp.DecodePixelWidth = width;
                 using (var s = await _pageFiles[index].OpenStreamForReadAsync())
                 {
                     var ms = new MemoryStream();
@@ -448,9 +461,9 @@ namespace ReaderApp
                 string kind = _comic.PageKind(index);
                 using (var s = _comic.OpenPage(index))
                 {
-                    if (kind == "webp") return await WebPHelper.DecodeAsync(s, 1440);
+                    if (kind == "webp") return await WebPHelper.DecodeAsync(s, width);
                     var bmp = new BitmapImage();
-                    bmp.DecodePixelWidth = 1440;
+                    bmp.DecodePixelWidth = width;
                     var ms = new MemoryStream();
                     await s.CopyToAsync(ms);
                     ms.Position = 0;
@@ -464,13 +477,32 @@ namespace ReaderApp
                 using (var page = _pdf.GetPage((uint)index))
                 {
                     var ms = new InMemoryRandomAccessStream();
-                    var opts = new PdfPageRenderOptions { DestinationWidth = 1440 };
+                    var opts = new PdfPageRenderOptions { DestinationWidth = (uint)width };
                     await page.RenderToStreamAsync(ms, opts);
                     ms.Seek(0);
                     await bmp.SetSourceAsync(ms);
                 }
                 return bmp;
             }
+        }
+
+        private int _prefetchIndex = -1;
+        private BitmapImage _prefetchBmp;
+        private bool _prefetching;
+
+        private async void PrefetchNext(int index)
+        {
+            if (_book == null || index >= _book.PageCount || _prefetching) return;
+            if (_prefetchIndex == index && _prefetchBmp != null) return;
+            _prefetching = true;
+            try
+            {
+                var bmp = await DecodePageAsync(index);
+                _prefetchIndex = index;
+                _prefetchBmp = bmp;
+            }
+            catch { }
+            finally { _prefetching = false; }
         }
 
         private void FitImage()
@@ -579,7 +611,17 @@ namespace ReaderApp
 
             try
             {
-                var bmp = await DecodePageAsync(index);
+                BitmapImage bmp;
+                if (_prefetchIndex == index && _prefetchBmp != null)
+                {
+                    bmp = _prefetchBmp;
+                    _prefetchIndex = -1;
+                    _prefetchBmp = null;
+                }
+                else
+                {
+                    bmp = await DecodePageAsync(index);
+                }
                 Trace.Log("decoded seq=" + seq);
                 if (seq == _renderSeq)
                 {
@@ -587,6 +629,7 @@ namespace ReaderApp
                     FitImage();
                     _scroll.ChangeView(null, null, 1.0f, true);
                     Trace.Log("page shown " + index);
+                    PrefetchNext(index + 1);
                 }
             }
             catch (Exception ex)
