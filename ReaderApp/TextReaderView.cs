@@ -177,6 +177,8 @@ namespace ReaderApp
                 double ms = (DateTime.Now - _touchTime).TotalMilliseconds;
                 if (ms < 800 && Math.Abs(dx) > 60 && Math.Abs(dx) > Math.Abs(dy) * 1.5)
                 {
+                    if ((DateTime.Now - _lastSwipeAt).TotalMilliseconds < 500) return;
+                    _lastSwipeAt = DateTime.Now;
                     int dir = dx < 0 ? 1 : -1;
                     if (_rtl) dir = -dir;
                     await TurnPageAsync(dir);
@@ -360,12 +362,35 @@ namespace ReaderApp
             catch { }
         }
 
+        private DateTime _lastSwipeAt;
+
+        // 把任意来源的坐标钳制到 WebView 可视范围内（留 4px 边距），
+        // 保证 MenuFlyout.ShowAt 永远不会收到窗口外的点
+        private Windows.Foundation.Point ToWebPoint(double x, double y)
+        {
+            double w = _web != null ? _web.ActualWidth : 0;
+            double h = _web != null ? _web.ActualHeight : 0;
+            if (w <= 0) w = 320;
+            if (h <= 0) h = 480;
+            if (double.IsNaN(x) || double.IsInfinity(x)) x = w / 2;
+            if (double.IsNaN(y) || double.IsInfinity(y)) y = h / 2;
+            x = Math.Max(4, Math.Min(w - 4, x));
+            y = Math.Max(4, Math.Min(h - 4, y));
+            return new Windows.Foundation.Point(x, y);
+        }
+
         private void TryShowMenu(Windows.Foundation.Point pos)
         {
             if ((DateTime.Now - _lastMenuAt).TotalMilliseconds < 600) return;
             _lastMenuAt = DateTime.Now;
-            try { ShowTextMenu(pos); }
-            catch (Exception ex) { Services.Trace.Log("menu EXCEPTION " + ex); }
+            try { ShowTextMenu(ToWebPoint(pos.X, pos.Y)); }
+            catch (Exception ex)
+            {
+                Services.Trace.Log("menu EXCEPTION " + ex);
+                // 兜底：锚到 WebView 中心，保证菜单至少能弹出来
+                try { ShowTextMenu(new Windows.Foundation.Point(_web.ActualWidth / 2, _web.ActualHeight / 2)); }
+                catch (Exception ex2) { Services.Trace.Log("menu FALLBACK EXCEPTION " + ex2); }
+            }
         }
 
         private async void Web_ScriptNotify(object sender, NotifyEventArgs e)
@@ -395,15 +420,18 @@ namespace ReaderApp
             }
             else if (v.StartsWith("tap:"))
             {
+                // JS 上报的是 0~1 比例，按 WebView 实际尺寸换算成 XAML 坐标
                 var parts = v.Split(':');
                 double x, y;
                 if (parts.Length >= 3
                     && double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out x)
                     && double.TryParse(parts[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out y))
-                    HandleZoneTap(x, y);
+                    HandleZoneTap(x * _web.ActualWidth, y * _web.ActualHeight);
             }
             else if (v.StartsWith("swipe:"))
             {
+                if ((DateTime.Now - _lastSwipeAt).TotalMilliseconds < 500) return;
+                _lastSwipeAt = DateTime.Now;
                 int dir;
                 var settings = await SettingsService.LoadAsync();
                 if (settings.SwipeEnabled && int.TryParse(v.Substring(6), out dir))
@@ -419,7 +447,7 @@ namespace ReaderApp
                 if (parts.Length >= 3
                     && double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out x)
                     && double.TryParse(parts[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out y))
-                    TryShowMenu(Root.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(x, y)));
+                    TryShowMenu(ToWebPoint(x * _web.ActualWidth, y * _web.ActualHeight));
             }
             else if (v.StartsWith("jserr:"))
             {
@@ -607,15 +635,18 @@ namespace ReaderApp
                 "window.external.notify('sc:'+(h>0?window.pageYOffset/h:0));" +
                 "if(h>0&&window.pageYOffset>=h-4)window.external.notify('edge:1');});" +
                 "setTimeout(__init,300);" +
-                // ── 脚本输入层（鼠标为主；触控另有 XAML 通道，C# 去重） ──
-                "var __tx=0,__ty=0,__lp=null,__mv=false,__mf=false,__pd=false;" +
+                // ── 脚本输入层：触控+鼠标统一走此通道；坐标一律归一化为 0~1 比例上报， ──
+                // ── C# 按 WebView 实际尺寸换算，杜绝 15254 高 DPI 下像素坐标越界崩溃 ──
+                "var __tx=0,__ty=0,__tt=0,__lp=null,__mv=false,__mf=false,__pd=false;" +
                 "function __nt(m){try{window.external.notify(m);}catch(e){}}" +
+                "function __fx(v){return Math.max(0,Math.min(1,v/Math.max(1,window.innerWidth)));}" +
+                "function __fy(v){return Math.max(0,Math.min(1,v/Math.max(1,window.innerHeight)));}" +
                 "window.onerror=function(m,s,l){__nt('jserr:'+m+'@'+l);return false;};" +
-                "__nt('jsok:1');" +
+                "__nt('jsok:2');" +
                 "document.addEventListener('pointerdown',function(e){__pd=true;" +
-                "__tx=e.clientX;__ty=e.clientY;__mv=false;__mf=false;__nt('act:1');" +
-                "if(e.pointerType!=='mouse'){" +
-                "__lp=setTimeout(function(){__lp=null;__mf=true;__nt('menu:'+__tx+':'+__ty);},600);}});" +
+                "__tx=e.clientX;__ty=e.clientY;__tt=Date.now();__mv=false;__mf=false;__nt('act:1');" +
+                "__lp=setTimeout(function(){__lp=null;__mf=true;" +
+                "__nt('menu:'+__fx(__tx)+':'+__fy(__ty));},600);});" +
                 "document.addEventListener('pointermove',function(e){" +
                 "if(e.pointerType==='mouse'&&(e.clientY<12||e.clientY>window.innerHeight-12))__nt('hov:1');" +
                 "if(!__pd)return;" +
@@ -623,10 +654,14 @@ namespace ReaderApp
                 "if(__lp){clearTimeout(__lp);__lp=null;}}});" +
                 "document.addEventListener('pointerup',function(e){if(!__pd)return;__pd=false;" +
                 "if(__lp){clearTimeout(__lp);__lp=null;}if(__mf)return;" +
-                "if(e.pointerType==='mouse'&&!__mv){__nt('tap:'+e.clientX+':'+e.clientY);}});" +
+                "var dx=e.clientX-__tx,dy=e.clientY-__ty,ms=Date.now()-__tt;" +
+                "if(!__mv){__nt('tap:'+__fx(e.clientX)+':'+__fy(e.clientY));}" +
+                "else if(ms<800&&Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.5){" +
+                "__nt('swipe:'+(dx<0?1:-1));}});" +
                 "document.addEventListener('pointercancel',function(){__pd=false;if(__lp){clearTimeout(__lp);__lp=null;}});" +
                 "document.addEventListener('contextmenu',function(e){e.preventDefault();" +
-                "__nt('menu:'+e.clientX+':'+e.clientY);});" +
+                "__mf=true;if(__lp){clearTimeout(__lp);__lp=null;}" +
+                "__nt('menu:'+__fx(e.clientX)+':'+__fy(e.clientY));});" +
                 "</script>";
             string style = css + script;
             html = Regex.Replace(html, "<head(\\s[^>]*)?>", m => m.Value + style, RegexOptions.IgnoreCase);

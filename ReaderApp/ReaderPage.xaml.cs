@@ -409,7 +409,19 @@ namespace ReaderApp
             menu.Items.Add(zoom);
             menu.Items.Add(dirItem);
             menu.Items.Add(barsItem);
-            menu.ShowAt(sv, pos);
+            // 钳制坐标到可视范围内，防止高 DPI/坐标异常时 ShowAt 抛"目标位置在窗口之外"
+            try
+            {
+                double w = sv.ActualWidth, h = sv.ActualHeight;
+                double x = double.IsNaN(pos.X) ? w / 2 : Math.Max(4, Math.Min(Math.Max(8, w - 4), pos.X));
+                double y = double.IsNaN(pos.Y) ? h / 2 : Math.Max(4, Math.Min(Math.Max(8, h - 4), pos.Y));
+                menu.ShowAt(sv, new Windows.Foundation.Point(x, y));
+            }
+            catch (Exception ex)
+            {
+                Trace.Log("comic menu EXCEPTION " + ex.Message);
+                try { menu.ShowAt(sv); } catch { }
+            }
         }
 
         private async Task AddNoteAsync()
