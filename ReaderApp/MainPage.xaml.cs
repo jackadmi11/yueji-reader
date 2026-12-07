@@ -247,42 +247,41 @@ namespace ReaderApp
             await dlg.ShowAsync();
         }
 
+        private SettingsView _settingsView;
+
         private async void SettingsButton_Click(object sender, RoutedEventArgs e)
         {
-            var s = await Services.SettingsService.LoadAsync();
-            var dirBox = new ComboBox { Header = "翻页方向（日本漫画选右开）", ItemsSource = new List<string> { "左开（左→右）", "右开（右→左，日漫）" }, SelectedIndex = s.Direction == "rtl" ? 1 : 0, Margin = new Thickness(0, 8, 0, 0) };
-            var swipeBox = new ComboBox { Header = "滑动翻页", ItemsSource = new List<string> { "开", "关" }, SelectedIndex = s.SwipeEnabled ? 0 : 1, Margin = new Thickness(0, 8, 0, 0) };
-            var fontBox = new ComboBox { Header = "默认字号", ItemsSource = new List<string> { "14", "16", "18", "20", "22", "24", "26" }, Margin = new Thickness(0, 8, 0, 0) };
-            fontBox.SelectedIndex = Math.Max(0, Math.Min(6, (s.FontSize - 14) / 2));
-            var textThemeBox = new ComboBox { Header = "文本默认主题", ItemsSource = new List<string> { "纸色", "夜间", "白", "绿" }, SelectedIndex = s.TextTheme % 4, Margin = new Thickness(0, 8, 0, 0) };
-            var imgThemeBox = new ComboBox { Header = "漫画默认底色", ItemsSource = new List<string> { "深", "黑", "纸" }, SelectedIndex = s.ImgTheme % 3, Margin = new Thickness(0, 8, 0, 0) };
-            var panel = new StackPanel();
-            panel.Children.Add(new TextBlock { Text = "全局默认；每本书可在书架长按/右键→编辑信息里单独覆盖", TextWrapping = TextWrapping.Wrap, Opacity = 0.7 });
-            panel.Children.Add(dirBox);
-            panel.Children.Add(swipeBox);
-            panel.Children.Add(fontBox);
-            panel.Children.Add(textThemeBox);
-            panel.Children.Add(imgThemeBox);
-            var dlg = new ContentDialog
+            try
             {
-                Title = "设置",
-                Content = new ScrollViewer { Content = panel, MaxHeight = 420 },
-                PrimaryButtonText = "保存",
-                SecondaryButtonText = "关闭"
-            };
-            dlg.PrimaryButtonClick += async (ss, ev) =>
+                _settingsView = new SettingsView();
+                _settingsView.BackRequested = CloseSettings;
+                _settingsView.ExportLog = ExportLogAsync;
+                await _settingsView.OpenAsync();
+                var host = (Grid)Content;
+                Grid.SetRowSpan(_settingsView.Root, 4);
+                host.Children.Add(_settingsView.Root);
+            }
+            catch (Exception ex)
             {
-                s.Direction = dirBox.SelectedIndex == 1 ? "rtl" : "ltr";
-                s.SwipeEnabled = swipeBox.SelectedIndex == 0;
-                s.FontSize = 14 + fontBox.SelectedIndex * 2;
-                s.TextTheme = textThemeBox.SelectedIndex;
-                s.ImgTheme = imgThemeBox.SelectedIndex;
-                await Services.SettingsService.SaveAsync(s);
-            };
-            await dlg.ShowAsync();
+                Services.Trace.Log("settings EXCEPTION " + ex);
+                CloseSettings();
+            }
+        }
+
+        private void CloseSettings()
+        {
+            if (_settingsView == null) return;
+            var host = (Grid)Content;
+            if (_settingsView.Root != null) host.Children.Remove(_settingsView.Root);
+            _settingsView = null;
         }
 
         private async void LogButton_Click(object sender, RoutedEventArgs e)
+        {
+            await ExportLogAsync();
+        }
+
+        private async Task ExportLogAsync()
         {
             var picker = new Windows.Storage.Pickers.FileSavePicker
             {
