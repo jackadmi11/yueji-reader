@@ -137,29 +137,13 @@ namespace ReaderApp
             top.Children.Add(_pageText);
 
             _topBar = top;
+            Canvas.SetZIndex(top, 10); // 悬浮条必须盖在阅读区之上
             root.Children.Add(top);
 
+            // WebView 是独立窗口层，XAML 指针/点按事件收不到输入；
+            // 全部输入由页面内脚本统一上报（ScriptNotify），见 ShowChapterAsync 注入的脚本
             _web = new WebView();
             _web.ScriptNotify += Web_ScriptNotify;
-            _web.Tapped += Web_Tapped;
-            _web.PointerPressed += (s, e) => { _ptrDown = true; _ptrStart = e.GetCurrentPoint(_web).Position; _ptrTime = DateTime.Now; if (_barsVisible) ScheduleHideBars(); };
-            _web.PointerMoved += (s, e) =>
-            {
-                if (e.Pointer.PointerDeviceType == Windows.Devices.Input.PointerDeviceType.Mouse && !_barsVisible)
-                {
-                    var hp = e.GetCurrentPoint(_web).Position;
-                    if (hp.Y < 12 || hp.Y > _web.ActualHeight - 12) ToggleBars(true);
-                }
-            };
-            _web.PointerReleased += Web_PointerReleased;
-            _web.PointerCanceled += (s, e) => { _ptrDown = false; };
-            _web.RightTapped += (s, e) => { e.Handled = true; ShowTextMenu(e.GetPosition(_web)); };
-            _web.Holding += (s, e) =>
-            {
-                if (e.HoldingState != Windows.UI.Input.HoldingState.Started) return;
-                e.Handled = true;
-                ShowTextMenu(e.GetPosition(_web));
-            };
             root.Children.Add(_web);
 
             _tocList = new ListView
@@ -180,6 +164,7 @@ namespace ReaderApp
                     await ShowChapterAsync(idx);
                 }
             };
+            Canvas.SetZIndex(_tocList, 10);
             root.Children.Add(_tocList);
 
             var bottom = new Grid { Padding = new Thickness(8, 6, 8, 6), Background = new SolidColorBrush(Color.FromArgb(200, 16, 16, 22)), VerticalAlignment = VerticalAlignment.Bottom };
@@ -207,6 +192,7 @@ namespace ReaderApp
             bottom.Children.Add(_next);
 
             _bottomBar = bottom;
+            Canvas.SetZIndex(bottom, 10);
             root.Children.Add(bottom);
 
             Root = root;
@@ -299,9 +285,6 @@ namespace ReaderApp
             _txt = null;
         }
 
-        private bool _ptrDown;
-        private Windows.Foundation.Point _ptrStart;
-        private DateTime _ptrTime;
         private int _subPage, _subCount = 1;
         private bool _rtl;
         private bool _scrollMode;
@@ -309,62 +292,21 @@ namespace ReaderApp
         private double _restoreFrac = -1;   // 调字号/换主题/切模式后按进度回原位
         private double _scrollFrac;          // 滚动模式当前进度
 
-        private void Web_Tapped(object sender, Windows.UI.Xaml.Input.TappedRoutedEventArgs e)
+        // 页面脚本统一上报的输入：tap(点按分区) / swipe(横向滑动) / menu(右键或长按) / hov(悬停边缘)
+        private void HandleZoneTap(double x, double y)
         {
-            if (e.PointerDeviceType == Windows.Devices.Input.PointerDeviceType.Mouse) return; // 鼠标走 PointerReleased
-            var p = e.GetPosition(_web);
             double w = _web.ActualWidth, h = _web.ActualHeight;
             if (w <= 0) return;
             if (_scrollMode)
             {
-                if (h > 0 && p.Y < h * 0.2) { _ = TurnPageAsync(-1); return; }
-                if (h > 0 && p.Y > h * 0.8) { _ = TurnPageAsync(1); return; }
+                if (h > 0 && y < h * 0.2) { _ = TurnPageAsync(-1); return; }
+                if (h > 0 && y > h * 0.8) { _ = TurnPageAsync(1); return; }
                 ToggleBars(!_barsVisible);
                 return;
             }
-            if (p.X < w * 0.3) _ = TurnPageAsync(_rtl ? 1 : -1);
-            else if (p.X > w * 0.7) _ = TurnPageAsync(_rtl ? -1 : 1);
+            if (x < w * 0.3) _ = TurnPageAsync(_rtl ? 1 : -1);
+            else if (x > w * 0.7) _ = TurnPageAsync(_rtl ? -1 : 1);
             else ToggleBars(!_barsVisible);
-        }
-
-        private void Web_PointerReleased(object sender, Windows.UI.Xaml.Input.PointerRoutedEventArgs e)
-        {
-            if (!_ptrDown) return;
-            _ptrDown = false;
-            // 鼠标单击：WebView 不产生 Tapped，这里补分区动作
-            if (e.Pointer.PointerDeviceType == Windows.Devices.Input.PointerDeviceType.Mouse)
-            {
-                var mp = e.GetCurrentPoint(_web).Position;
-                double mdx = mp.X - _ptrStart.X, mdy = mp.Y - _ptrStart.Y;
-                if (Math.Abs(mdx) < 6 && Math.Abs(mdy) < 6)
-                {
-                    double mw = _web.ActualWidth, mh = _web.ActualHeight;
-                    if (mw <= 0) return;
-                    if (_scrollMode)
-                    {
-                        if (mh > 0 && mp.Y < mh * 0.2) { _ = TurnPageAsync(-1); return; }
-                        if (mh > 0 && mp.Y > mh * 0.8) { _ = TurnPageAsync(1); return; }
-                        ToggleBars(!_barsVisible);
-                        return;
-                    }
-                    if (mp.X < mw * 0.3) _ = TurnPageAsync(_rtl ? 1 : -1);
-                    else if (mp.X > mw * 0.7) _ = TurnPageAsync(_rtl ? -1 : 1);
-                    else ToggleBars(!_barsVisible);
-                }
-                return;
-            }
-            if (_scrollMode) return; // 滚动模式用原生纵向滚动
-            var settings = SettingsService.LoadAsync().Result;
-            if (!settings.SwipeEnabled) return;
-            var p = e.GetCurrentPoint(_web).Position;
-            double dx = p.X - _ptrStart.X, dy = p.Y - _ptrStart.Y;
-            double ms = (DateTime.Now - _ptrTime).TotalMilliseconds;
-            if (ms < 800 && Math.Abs(dx) > 60 && Math.Abs(dx) > Math.Abs(dy) * 1.5)
-            {
-                int dir = dx < 0 ? 1 : -1;
-                if (_rtl) dir = -dir;
-                _ = TurnPageAsync(dir);
-            }
         }
 
         private async Task TurnPageAsync(int dir)
@@ -392,6 +334,42 @@ namespace ReaderApp
                 double f;
                 if (double.TryParse(v.Substring(3), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out f))
                     _scrollFrac = f;
+            }
+            else if (v.StartsWith("tap:"))
+            {
+                var parts = v.Split(':');
+                double x, y;
+                if (parts.Length >= 3
+                    && double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out x)
+                    && double.TryParse(parts[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out y))
+                    HandleZoneTap(x, y);
+            }
+            else if (v.StartsWith("swipe:"))
+            {
+                int dir;
+                var settings = await SettingsService.LoadAsync();
+                if (settings.SwipeEnabled && int.TryParse(v.Substring(6), out dir))
+                {
+                    if (_rtl) dir = -dir;
+                    await TurnPageAsync(dir);
+                }
+            }
+            else if (v.StartsWith("menu:"))
+            {
+                var parts = v.Split(':');
+                double x, y;
+                if (parts.Length >= 3
+                    && double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out x)
+                    && double.TryParse(parts[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out y))
+                    ShowTextMenu(new Windows.Foundation.Point(x, y));
+            }
+            else if (v == "hov:1")
+            {
+                if (!_barsVisible) ToggleBars(true);
+            }
+            else if (v == "act:1")
+            {
+                if (_barsVisible) ScheduleHideBars();
             }
             else if (v == "edge:1")
             {
@@ -563,6 +541,27 @@ namespace ReaderApp
                 "window.external.notify('sc:'+(h>0?window.pageYOffset/h:0));" +
                 "if(h>0&&window.pageYOffset>=h-4)window.external.notify('edge:1');});" +
                 "setTimeout(__init,300);" +
+                // ── 统一输入层：触控+键鼠全部在此上报，C# 只处理消息 ──
+                "var __tx=0,__ty=0,__tt=0,__lp=null,__mv=false,__mf=false;" +
+                "function __nt(m){try{window.external.notify(m);}catch(e){}}" +
+                "document.addEventListener('touchstart',function(e){var t=e.touches[0];" +
+                "__tx=t.clientX;__ty=t.clientY;__tt=Date.now();__mv=false;__mf=false;__nt('act:1');" +
+                "__lp=setTimeout(function(){__lp=null;__mf=true;__nt('menu:'+__tx+':'+__ty);},600);});" +
+                "document.addEventListener('touchmove',function(e){var t=e.touches[0];" +
+                "if(Math.abs(t.clientX-__tx)>10||Math.abs(t.clientY-__ty)>10){__mv=true;" +
+                "if(__lp){clearTimeout(__lp);__lp=null;}}});" +
+                "document.addEventListener('touchend',function(e){if(__lp){clearTimeout(__lp);__lp=null;}" +
+                "__tt=Date.now();if(__mf)return;" +
+                "var t=e.changedTouches[0];var dx=t.clientX-__tx,dy=t.clientY-__ty;" +
+                "if(!__mv){__nt('tap:'+t.clientX+':'+t.clientY);}" +
+                "else if(!__scroll&&Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.5){__nt('swipe:'+(dx<0?1:-1));}});" +
+                "document.addEventListener('click',function(e){if(__tt&&Date.now()-__tt<800)return;" +
+                "__nt('tap:'+e.clientX+':'+e.clientY);});" +
+                "document.addEventListener('contextmenu',function(e){e.preventDefault();" +
+                "__nt('menu:'+e.clientX+':'+e.clientY);});" +
+                "document.addEventListener('mousemove',function(e){" +
+                "if(e.clientY<12||e.clientY>window.innerHeight-12)__nt('hov:1');});" +
+                "document.addEventListener('mousedown',function(){__nt('act:1');});" +
                 "</script>";
             string style = css + script;
             html = Regex.Replace(html, "<head(\\s[^>]*)?>", m => m.Value + style, RegexOptions.IgnoreCase);

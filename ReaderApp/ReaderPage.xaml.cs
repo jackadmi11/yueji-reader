@@ -134,6 +134,7 @@ namespace ReaderApp
             top.Children.Add(_pageText);
 
             _topBar = top;
+            Canvas.SetZIndex(top, 10); // 悬浮条必须盖在阅读区之上
             root.Children.Add(top);
 
             _image = new Image
@@ -200,6 +201,7 @@ namespace ReaderApp
             bottom.Children.Add(_next);
 
             _bottomBar = bottom;
+            Canvas.SetZIndex(bottom, 10);
             root.Children.Add(bottom);
 
             Root = root;
