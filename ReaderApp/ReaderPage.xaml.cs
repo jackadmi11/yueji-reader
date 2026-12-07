@@ -296,6 +296,12 @@ namespace ReaderApp
             };
             sv.PointerMoved += (s, e) =>
             {
+                // 鼠标移到顶/底边缘：唤出工具栏
+                if (e.Pointer.PointerDeviceType == Windows.Devices.Input.PointerDeviceType.Mouse && !_barsVisible)
+                {
+                    var hp = e.GetCurrentPoint(sv).Position;
+                    if (hp.Y < 12 || hp.Y > sv.ActualHeight - 12) ToggleBars(true);
+                }
                 if (!_ptrDown || _book == null || _stripMode) return;
                 if (_scroll.ZoomFactor > 1.05f) return;
                 var p = e.GetCurrentPoint(sv).Position;
@@ -338,10 +344,22 @@ namespace ReaderApp
                     }
                     return;
                 }
-                if (_settings != null && !_settings.SwipeEnabled) return;
-                if (_scroll.ZoomFactor > 1.05f) return; // 放大后拖动查看，不翻页
                 var p2 = e.GetCurrentPoint(sv).Position;
                 double ddx = p2.X - _ptrStart.X, ddy = p2.Y - _ptrStart.Y;
+                // 鼠标单击：与触控点按相同的分区动作
+                if (e.Pointer.PointerDeviceType == Windows.Devices.Input.PointerDeviceType.Mouse
+                    && Math.Abs(ddx) < 6 && Math.Abs(ddy) < 6)
+                {
+                    double w2 = sv.ActualWidth;
+                    if (w2 <= 0) return;
+                    if (_stripMode) { ToggleBars(!_barsVisible); return; }
+                    if (p2.X < w2 * 0.35) _ = ShowPageAsync(_index + (_rtl ? 1 : -1));
+                    else if (p2.X > w2 * 0.65) _ = ShowPageAsync(_index + (_rtl ? -1 : 1));
+                    else ToggleBars(!_barsVisible);
+                    return;
+                }
+                if (_settings != null && !_settings.SwipeEnabled) return;
+                if (_scroll.ZoomFactor > 1.05f) return; // 放大后拖动查看，不翻页
                 double ms = (DateTime.Now - _ptrTime).TotalMilliseconds;
                 if (ms < 800 && Math.Abs(ddx) > 80 && Math.Abs(ddx) > Math.Abs(ddy) * 1.5)
                 {
@@ -379,6 +397,8 @@ namespace ReaderApp
                 await LibraryService.SaveAsync(_books);
                 _titleText.Text = _rtl ? "已切换：右开（日漫）" : "已切换：左开";
             };
+            var barsItem = new Windows.UI.Xaml.Controls.MenuFlyoutItem { Text = _barsVisible ? "隐藏工具栏" : "显示工具栏" };
+            barsItem.Click += (s, e) => ToggleBars(!_barsVisible);
             menu.Items.Add(bm);
             menu.Items.Add(note);
             menu.Items.Add(new Windows.UI.Xaml.Controls.MenuFlyoutSeparator());
@@ -386,6 +406,7 @@ namespace ReaderApp
             menu.Items.Add(next);
             menu.Items.Add(zoom);
             menu.Items.Add(dirItem);
+            menu.Items.Add(barsItem);
             menu.ShowAt(sv, pos);
         }
 
@@ -422,6 +443,7 @@ namespace ReaderApp
         private void Area_Tapped(object sender, TappedRoutedEventArgs e)
         {
             if (_book == null) return;
+            if (e.PointerDeviceType == Windows.Devices.Input.PointerDeviceType.Mouse) return; // 鼠标走 PointerReleased
             var sv = (ScrollViewer)sender;
             var pos = e.GetPosition(sv);
             double w = sv.ActualWidth;

@@ -143,6 +143,14 @@ namespace ReaderApp
             _web.ScriptNotify += Web_ScriptNotify;
             _web.Tapped += Web_Tapped;
             _web.PointerPressed += (s, e) => { _ptrDown = true; _ptrStart = e.GetCurrentPoint(_web).Position; _ptrTime = DateTime.Now; if (_barsVisible) ScheduleHideBars(); };
+            _web.PointerMoved += (s, e) =>
+            {
+                if (e.Pointer.PointerDeviceType == Windows.Devices.Input.PointerDeviceType.Mouse && !_barsVisible)
+                {
+                    var hp = e.GetCurrentPoint(_web).Position;
+                    if (hp.Y < 12 || hp.Y > _web.ActualHeight - 12) ToggleBars(true);
+                }
+            };
             _web.PointerReleased += Web_PointerReleased;
             _web.PointerCanceled += (s, e) => { _ptrDown = false; };
             _web.RightTapped += (s, e) => { e.Handled = true; ShowTextMenu(e.GetPosition(_web)); };
@@ -303,6 +311,7 @@ namespace ReaderApp
 
         private void Web_Tapped(object sender, Windows.UI.Xaml.Input.TappedRoutedEventArgs e)
         {
+            if (e.PointerDeviceType == Windows.Devices.Input.PointerDeviceType.Mouse) return; // 鼠标走 PointerReleased
             var p = e.GetPosition(_web);
             double w = _web.ActualWidth, h = _web.ActualHeight;
             if (w <= 0) return;
@@ -322,6 +331,28 @@ namespace ReaderApp
         {
             if (!_ptrDown) return;
             _ptrDown = false;
+            // 鼠标单击：WebView 不产生 Tapped，这里补分区动作
+            if (e.Pointer.PointerDeviceType == Windows.Devices.Input.PointerDeviceType.Mouse)
+            {
+                var mp = e.GetCurrentPoint(_web).Position;
+                double mdx = mp.X - _ptrStart.X, mdy = mp.Y - _ptrStart.Y;
+                if (Math.Abs(mdx) < 6 && Math.Abs(mdy) < 6)
+                {
+                    double mw = _web.ActualWidth, mh = _web.ActualHeight;
+                    if (mw <= 0) return;
+                    if (_scrollMode)
+                    {
+                        if (mh > 0 && mp.Y < mh * 0.2) { _ = TurnPageAsync(-1); return; }
+                        if (mh > 0 && mp.Y > mh * 0.8) { _ = TurnPageAsync(1); return; }
+                        ToggleBars(!_barsVisible);
+                        return;
+                    }
+                    if (mp.X < mw * 0.3) _ = TurnPageAsync(_rtl ? 1 : -1);
+                    else if (mp.X > mw * 0.7) _ = TurnPageAsync(_rtl ? -1 : 1);
+                    else ToggleBars(!_barsVisible);
+                }
+                return;
+            }
             if (_scrollMode) return; // 滚动模式用原生纵向滚动
             var settings = SettingsService.LoadAsync().Result;
             if (!settings.SwipeEnabled) return;
@@ -389,6 +420,8 @@ namespace ReaderApp
             prev.Click += async (s, e) => await ShowChapterAsync(_index - 1);
             var next = new Windows.UI.Xaml.Controls.MenuFlyoutItem { Text = "下一章", IsEnabled = _index < count - 1 };
             next.Click += async (s, e) => await ShowChapterAsync(_index + 1);
+            var barsItem = new Windows.UI.Xaml.Controls.MenuFlyoutItem { Text = _barsVisible ? "隐藏工具栏" : "显示工具栏" };
+            barsItem.Click += (s, e) => ToggleBars(!_barsVisible);
             menu.Items.Add(bm);
             menu.Items.Add(note);
             menu.Items.Add(new Windows.UI.Xaml.Controls.MenuFlyoutSeparator());
@@ -396,6 +429,7 @@ namespace ReaderApp
             menu.Items.Add(nextP);
             menu.Items.Add(prev);
             menu.Items.Add(next);
+            menu.Items.Add(barsItem);
             menu.ShowAt(_web, pos);
         }
 
