@@ -1,8 +1,8 @@
 # NOTICE / 署名与来源
 
 阅己 Reader (Yueji Reader)
-Copyright (c) 2026 阅己 Reader 维护者及贡献者
-（维护者即本仓库所有者；可在下方补充你的 GitHub 用户名）
+Copyright (c) 2026 jackadmi11 及贡献者
+维护者：jackadmi11 (https://github.com/jackadmi11)
 
 ## 开发方式披露
 本项目的代码实现、电子书格式解析移植、构建与部署由 AI 助手（千问 Qwen 大模型）辅助完成；
